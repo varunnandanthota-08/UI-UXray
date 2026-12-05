@@ -1,5 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Button from '../ui/Button';
+import Badge from '../ui/Badge';
+import RubricModal from './RubricModal';
+import { rubricApi } from '../../api/rubricApi';
 import { 
   X, 
   Plus, 
@@ -10,9 +13,10 @@ import {
   BookOpen, 
   Layers,
   HelpCircle,
-  AlertCircle
+  AlertCircle,
+  Sliders
 } from 'lucide-react';
-import { mockFacilitatorCourses } from '../../data/mockFacilitatorData';
+import { CANONICAL_COURSES } from '../../data/curriculum';
 
 export const AssignmentModal = ({
   isOpen,
@@ -38,9 +42,39 @@ export const AssignmentModal = ({
     { id: 'req-1', title: '', description: '', required: true }
   ]);
   const [errors, setErrors] = useState({});
+  const [submitError, setSubmitError] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Rubric selection & inline creation state
+  const [rubricMode, setRubricMode] = useState('existing'); // 'existing' | 'new'
+  const [rubrics, setRubrics] = useState([]);
+  const [rubricsLoading, setRubricsLoading] = useState(false);
+  const [rubricsError, setRubricsError] = useState(null);
+  const [selectedRubricId, setSelectedRubricId] = useState('');
+  const [newlyCreatedRubricId, setNewlyCreatedRubricId] = useState('');
+  const [isCreateRubricOpen, setIsCreateRubricOpen] = useState(false);
+
+  const loadRubrics = useCallback(async () => {
+    setRubricsLoading(true);
+    setRubricsError(null);
+    try {
+      const list = await rubricApi.getRubrics();
+      const normalized = Array.isArray(list) ? list : [];
+      setRubrics(normalized);
+      if (assignment && !assignment.rubricId) {
+        const linked = normalized.find((r) => r.assignmentId === assignment.id);
+        if (linked) setSelectedRubricId(linked.id);
+      }
+    } catch (err) {
+      setRubricsError(err?.userFriendlyMessage || err?.message || 'Unable to load saved rubrics.');
+    } finally {
+      setRubricsLoading(false);
+    }
+  }, [assignment]);
 
   // Populate data if editing
   useEffect(() => {
+    if (!isOpen) return;
     if (assignment) {
       setCourseId(assignment.courseId || 'course-uiux-101');
       setUnitId(assignment.unitId || 'unit-4');
@@ -58,6 +92,7 @@ export const AssignmentModal = ({
           ? assignment.requirements
           : [{ id: 'req-1', title: '', description: '', required: true }]
       );
+      setSelectedRubricId(assignment.rubricId || '');
     } else {
       // Defaults for new assignment
       setCourseId('course-uiux-101');
@@ -65,7 +100,7 @@ export const AssignmentModal = ({
       setTitle('');
       setDescription('');
       setPhase('Phase 2 • Interactive Prototyping');
-      setSprint(`Sprint 07`);
+      setSprint('Sprint 07');
       setDueDate('2026-10-30');
       setMaxScore(20);
       setStatus('DRAFT');
@@ -75,13 +110,20 @@ export const AssignmentModal = ({
         { id: `req-${Date.now()}-1`, title: 'Primary Flow Screens Frame', description: 'At least 4 screens organized into a clean Auto-Layout flow.', required: true },
         { id: `req-${Date.now()}-2`, title: 'Interactive Prototype Connections', description: 'Smart-animate easing applied between interactive states.', required: true }
       ]);
+      setSelectedRubricId('');
     }
+    setRubricMode('existing');
+    setNewlyCreatedRubricId('');
+    setIsCreateRubricOpen(false);
     setErrors({});
-  }, [assignment, isOpen]);
+    setSubmitError(null);
+    setIsSubmitting(false);
+    loadRubrics();
+  }, [assignment, isOpen, loadRubrics]);
 
   if (!isOpen) return null;
 
-  const currentCourse = mockFacilitatorCourses.find(c => c.id === courseId) || mockFacilitatorCourses[0];
+  const currentCourse = CANONICAL_COURSES.find(c => c.id === courseId) || CANONICAL_COURSES[0];
   const units = currentCourse.units || [];
 
   // Requirements handlers
@@ -120,8 +162,20 @@ export const AssignmentModal = ({
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const selectedRubric = rubrics.find((r) => r.id === selectedRubricId) || null;
+
+  const handleInlineRubricSave = async (rubricPayload) => {
+    const savedRubric = await rubricApi.createRubric(rubricPayload);
+    setRubrics((prev) => [savedRubric, ...prev.filter((r) => r.id !== savedRubric.id)]);
+    setSelectedRubricId(savedRubric.id);
+    setNewlyCreatedRubricId(savedRubric.id);
+    setRubricMode('existing');
+    return savedRubric;
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     if (!validate()) return;
 
     const selectedUnit = units.find(u => u.id === unitId) || units[0];
@@ -129,25 +183,37 @@ export const AssignmentModal = ({
     const payload = {
       courseId,
       courseTitle: currentCourse.title,
+      cohort: currentCourse.cohort || 'Cohort 4',
       unitId,
+      unitNumber: selectedUnit.unitNumber,
       unitTitle: selectedUnit.title,
       title: title.trim(),
       description: description.trim(),
-      phase: phase.trim(),
-      sprint: sprint.trim() || 'Sprint Sprint',
+      phase: selectedUnit.phase || phase.trim(),
+      sprint: sprint.trim() || 'Sprint 07',
       dueDate,
       maxScore: Number(maxScore),
       status,
+      rubricId: selectedRubricId || null,
       submissionInstructions: submissionInstructions.trim(),
       figmaGuidance: figmaGuidance.trim(),
       requirements: requirements.filter(r => r.title.trim())
     };
 
-    onSave(payload);
-    onClose();
+    setIsSubmitting(true);
+    setSubmitError(null);
+    try {
+      await onSave(payload);
+      onClose();
+    } catch (err) {
+      setSubmitError(err?.userFriendlyMessage || err?.message || 'Failed to save assignment. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
+    <>
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
       <div className="bg-white rounded-3xl border border-brand-border shadow-2xl w-full max-w-3xl my-8 overflow-hidden flex flex-col max-h-[90vh]">
         {/* Modal Header */}
@@ -193,7 +259,7 @@ export const AssignmentModal = ({
                   onChange={(e) => setCourseId(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-brand-border bg-[#FBFBFA] text-brand-text-primary focus:outline-none focus:border-brand-blue font-medium"
                 >
-                  {mockFacilitatorCourses.map(c => (
+                  {CANONICAL_COURSES.map(c => (
                     <option key={c.id} value={c.id}>{c.title} ({c.cohort})</option>
                   ))}
                 </select>
@@ -393,7 +459,189 @@ export const AssignmentModal = ({
             </div>
           </div>
 
-          {/* Section 4: Submission Instructions & Figma Guidance */}
+          {/* Section 4: Evaluation Rubric Selection or Inline Creation */}
+          <div className="space-y-4 pb-4 border-b border-brand-border/60">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2 text-brand-blue font-bold uppercase tracking-wider text-[11px]">
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>Evaluation Rubric</span>
+                </div>
+                <p className="text-[11px] text-brand-text-secondary mt-0.5">
+                  Attach a reusable rubric from your library or create a new rubric right here.
+                </p>
+              </div>
+
+              <div className="inline-flex items-center bg-[#F4F4F0] p-1 rounded-xl shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setRubricMode('existing')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    rubricMode === 'existing'
+                      ? 'bg-white text-brand-text-primary shadow-2xs'
+                      : 'text-brand-text-secondary hover:text-brand-text-primary'
+                  }`}
+                >
+                  Use Existing Rubric
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRubricMode('new')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    rubricMode === 'new'
+                      ? 'bg-white text-brand-text-primary shadow-2xs'
+                      : 'text-brand-text-secondary hover:text-brand-text-primary'
+                  }`}
+                >
+                  Create New Rubric
+                </button>
+              </div>
+            </div>
+
+            {rubricMode === 'existing' ? (
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                  <select
+                    value={selectedRubricId}
+                    onChange={(e) => setSelectedRubricId(e.target.value)}
+                    aria-label="Select saved rubric"
+                    disabled={rubricsLoading}
+                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-brand-border bg-[#FBFBFA] text-brand-text-primary focus:outline-none focus:border-brand-blue font-medium"
+                  >
+                    <option value="">
+                      {rubricsLoading ? 'Loading saved rubrics...' : 'No rubric selected (optional)'}
+                    </option>
+                    {rubrics.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.title} ({r.totalMarks || 20} Marks • {r.criteria?.length || 0} criteria)
+                      </option>
+                    ))}
+                  </select>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    icon={Plus}
+                    onClick={() => setIsCreateRubricOpen(true)}
+                    className="shrink-0 whitespace-nowrap"
+                  >
+                    Create New Rubric
+                  </Button>
+                </div>
+
+                {rubricsError && (
+                  <div className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-[11px] flex items-center justify-between gap-2">
+                    <span>{rubricsError}</span>
+                    <button type="button" onClick={loadRubrics} className="font-bold underline">
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                {!rubricsLoading && !rubricsError && rubrics.length === 0 && (
+                  <div className="p-4 rounded-2xl border border-dashed border-brand-border bg-[#FBFBFA] text-center space-y-2">
+                    <p className="text-xs font-semibold text-brand-text-primary">
+                      No saved rubrics in your library yet
+                    </p>
+                    <p className="text-[11px] text-brand-text-secondary">
+                      Create a reusable rubric now and it will automatically be selected for this assignment.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      icon={Plus}
+                      onClick={() => setIsCreateRubricOpen(true)}
+                    >
+                      Create New Rubric
+                    </Button>
+                  </div>
+                )}
+
+                {selectedRubric && (
+                  <div className="p-4 rounded-2xl border border-brand-blue/25 bg-brand-blue-light/25 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-xs font-bold text-brand-text-primary">
+                            {selectedRubric.title}
+                          </h4>
+                          {selectedRubric.id === newlyCreatedRubricId && (
+                            <Badge variant="success" size="sm">
+                              Created & Selected
+                            </Badge>
+                          )}
+                        </div>
+                        {selectedRubric.description && (
+                          <p className="text-[11px] text-brand-text-secondary mt-0.5 leading-relaxed">
+                            {selectedRubric.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-[11px] font-bold text-brand-blue bg-white px-2.5 py-1 rounded-lg border border-brand-border shrink-0">
+                        <span>{selectedRubric.totalMarks || 20} Marks</span>
+                        <span>•</span>
+                        <span>{selectedRubric.totalWeightage || 100}% Weightage</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-brand-text-secondary block">
+                        Criteria ({selectedRubric.criteria?.length || 0})
+                      </span>
+                      <div className="space-y-1.5">
+                        {(selectedRubric.criteria || []).map((crit, idx) => (
+                          <div
+                            key={crit.id || crit._id || idx}
+                            className="p-2.5 rounded-xl bg-white border border-brand-border/80 flex items-start justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-brand-text-primary">
+                                {idx + 1}. {crit.name}
+                              </p>
+                              {crit.description && (
+                                <p className="text-[11px] text-brand-text-secondary mt-0.5 leading-snug">
+                                  {crit.description}
+                                </p>
+                              )}
+                            </div>
+                            <span className="text-[11px] font-bold text-brand-blue whitespace-nowrap shrink-0">
+                              {crit.maxMarks ?? crit.marks ?? 5}m ({crit.weightage !== undefined ? `${crit.weightage}%` : crit.weight || '0%'})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="p-4 rounded-2xl border border-brand-border bg-[#FBFBFA] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-bold text-brand-text-primary">
+                    Build a New Reusable Rubric
+                  </p>
+                  <p className="text-[11px] text-brand-text-secondary leading-relaxed">
+                    Define criteria, descriptions, maximum marks, and weightage. Saving automatically adds it to your rubric library and selects it here.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  icon={Plus}
+                  onClick={() => setIsCreateRubricOpen(true)}
+                  className="shrink-0 whitespace-nowrap"
+                >
+                  Create New Rubric
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {/* Section 5: Submission Instructions & Figma Guidance */}
           <div className="space-y-4">
             <div className="flex items-center gap-2 text-brand-blue font-bold uppercase tracking-wider text-[11px]">
               <HelpCircle className="w-3.5 h-3.5" />
@@ -427,6 +675,13 @@ export const AssignmentModal = ({
             </div>
           </div>
 
+          {submitError && (
+            <div className="p-3 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           {/* Modal Footer Actions */}
           <div className="pt-4 border-t border-brand-border flex items-center justify-between">
             <Button
@@ -434,6 +689,7 @@ export const AssignmentModal = ({
               variant="ghost"
               size="md"
               onClick={onClose}
+              disabled={isSubmitting}
             >
               Cancel
             </Button>
@@ -443,6 +699,8 @@ export const AssignmentModal = ({
                 type="submit"
                 variant="primary"
                 size="md"
+                isLoading={isSubmitting}
+                disabled={isSubmitting}
                 className="font-bold shadow-sm"
               >
                 {isEditing ? 'Save Changes' : 'Create Assignment'}
@@ -452,6 +710,17 @@ export const AssignmentModal = ({
         </form>
       </div>
     </div>
+
+    {/* Inline Create New Rubric Modal */}
+    <RubricModal
+      isOpen={isCreateRubricOpen}
+      onClose={() => setIsCreateRubricOpen(false)}
+      onSave={handleInlineRubricSave}
+      hideAssignmentLinkage={true}
+      defaultMaxMarks={maxScore}
+      submitLabel="Save & Select Rubric"
+    />
+    </>
   );
 };
 

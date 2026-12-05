@@ -17,9 +17,14 @@ const criterionResultSchema = new mongoose.Schema(
       type: Number,
       min: 0,
     },
+    assessable: {
+      type: Boolean,
+      default: true,
+    },
     awardedMarks: {
       type: Number,
       min: 0,
+      default: null,
     },
     weightage: {
       type: Number,
@@ -34,6 +39,26 @@ const criterionResultSchema = new mongoose.Schema(
       enum: ['PASS', 'PARTIAL', 'MISSING', 'INSUFFICIENT_EVIDENCE'],
     },
     automatedNotes: {
+      type: String,
+      trim: true,
+    },
+    requiredEvidence: {
+      type: String,
+      trim: true,
+    },
+    availableEvidence: {
+      type: String,
+      trim: true,
+    },
+    evidenceRefs: {
+      type: [String],
+      default: [],
+    },
+    missingRequirements: {
+      type: [String],
+      default: [],
+    },
+    confidence: {
       type: String,
       trim: true,
     },
@@ -89,6 +114,48 @@ const aiFeedbackSchema = new mongoose.Schema(
       type: [criterionObservationSchema],
       default: [],
     },
+    studentClaims: {
+      type: [String],
+      default: [],
+    },
+    systemLimitations: {
+      type: [String],
+      default: [],
+    },
+    verificationActions: {
+      type: [String],
+      default: [],
+    },
+    inspectionState: {
+      type: String,
+      trim: true,
+    },
+    coverageSummary: {
+      type: mongoose.Schema.Types.Mixed,
+    },
+    relevanceAssessment: {
+      type: mongoose.Schema.Types.Mixed,
+    },
+    completionStatus: {
+      type: String,
+      enum: ['NOT_STARTED', 'PARTIALLY_COMPLETED', 'COMPLETED', 'UNABLE_TO_ASSESS'],
+    },
+    qualityStatus: {
+      type: String,
+      enum: ['POOR', 'AVERAGE', 'GOOD', 'HIGH_QUALITY', 'UNABLE_TO_ASSESS'],
+    },
+    completionAssessment: {
+      type: mongoose.Schema.Types.Mixed,
+    },
+    qualityAssessment: {
+      type: mongoose.Schema.Types.Mixed,
+    },
+    mandatoryDeliverables: {
+      type: mongoose.Schema.Types.Mixed,
+    },
+    screenshotCoverage: {
+      type: mongoose.Schema.Types.Mixed,
+    },
   },
   { _id: false },
 )
@@ -116,6 +183,10 @@ const evaluationVersionSchema = new mongoose.Schema(
     },
     reviewedAt: {
       type: Date,
+    },
+    pipelineVersion: {
+      type: Number,
+      default: 1,
     },
     resolutionNotes: {
       type: String,
@@ -175,6 +246,10 @@ const evaluationSchema = new mongoose.Schema(
     reviewedAt: {
       type: Date,
     },
+    pipelineVersion: {
+      type: Number,
+      default: 1,
+    },
     inspectionMetadata: {
       provider: {
         type: String,
@@ -182,7 +257,25 @@ const evaluationSchema = new mongoose.Schema(
       },
       status: {
         type: String,
-        enum: ['success', 'failed', 'not_applicable'],
+        enum: [
+          'success',
+          'failed',
+          'not_applicable',
+          'empty',
+          'partial',
+          'inaccessible',
+          'invalid',
+          'unavailable',
+          'unsupported',
+        ],
+      },
+      inspectionState: {
+        type: String,
+        trim: true,
+      },
+      artifactKind: {
+        type: String,
+        trim: true,
       },
       fileKey: {
         type: String,
@@ -207,6 +300,24 @@ const evaluationSchema = new mongoose.Schema(
       inspectedAt: {
         type: Date,
       },
+      cacheHit: {
+        type: Boolean,
+        default: false,
+      },
+      evidenceSource: {
+        type: String,
+        trim: true,
+      },
+      provenance: {
+        type: mongoose.Schema.Types.Mixed,
+      },
+      cooldownActive: {
+        type: Boolean,
+        default: false,
+      },
+      retryAfterSeconds: {
+        type: Number,
+      },
     },
     evidenceSummary: {
       totalNodesScanned: {
@@ -222,6 +333,18 @@ const evaluationSchema = new mongoose.Schema(
         type: Number,
       },
       totalComponentsCount: {
+        type: Number,
+      },
+      stickyNotesCount: {
+        type: Number,
+      },
+      shapesWithTextCount: {
+        type: Number,
+      },
+      connectorCount: {
+        type: Number,
+      },
+      prototypeConnectionCount: {
         type: Number,
       },
       uniqueColorCount: {

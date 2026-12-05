@@ -100,24 +100,24 @@ export const Signup = () => {
   return (
     <div className="min-h-screen bg-brand-bg flex flex-col justify-between font-sans">
       {/* Top Header */}
-      <header className="w-full max-w-7xl mx-auto px-4 md:px-8 h-16 flex items-center justify-between border-b border-brand-border/60">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-brand-yellow flex items-center justify-center font-black text-brand-text-primary text-lg shadow-sm">
+      <header className="w-full max-w-7xl mx-auto px-4 md:px-8 py-3 min-h-[64px] flex flex-wrap items-center justify-between gap-3 border-b border-brand-border/60">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-brand-yellow flex items-center justify-center font-black text-brand-text-primary text-lg shadow-sm shrink-0">
             B
           </div>
-          <div className="flex flex-col">
+          <div className="flex flex-col min-w-0">
             <span className="font-bold text-base tracking-tight text-brand-blue leading-none">
               Barabari Collective
             </span>
-            <span className="text-[11px] font-medium text-brand-text-secondary mt-0.5">
-              UI/UX Evaluation & Mentorship Platform
+            <span className="text-[11px] font-medium text-brand-text-secondary mt-0.5 truncate">
+              UI/UX Evaluation &amp; Mentorship Platform
             </span>
           </div>
         </div>
 
         <Link
           to={`/login?role=${role}`}
-          className="text-xs font-semibold text-brand-blue hover:underline flex items-center gap-1"
+          className="text-xs font-semibold text-brand-blue hover:underline flex items-center gap-1 shrink-0 ml-auto"
         >
           <span>Already have an account? Login</span>
           <ArrowRight className="w-3.5 h-3.5" />

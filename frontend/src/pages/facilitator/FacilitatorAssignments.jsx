@@ -1,29 +1,32 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import FilterToolbar from '../../components/ui/FilterToolbar';
+import KpiCard from '../../components/ui/KpiCard';
 import AssignmentModal from '../../components/facilitator/AssignmentModal';
 import AssignmentSpecsModal from '../../components/facilitator/AssignmentSpecsModal';
 import { assignmentApi } from '../../api/assignmentApi';
-import { 
-  getFacilitatorAssignments, 
-  mockFacilitatorCourses 
-} from '../../data/mockFacilitatorData';
+import { isDemoSession } from '../../api/facilitatorApi';
+import { CANONICAL_COURSES } from '../../data/curriculum';
+import { getFacilitatorAssignments } from '../../data/mockFacilitatorData';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 import { 
   Plus, 
-  Search, 
+  Search,
   Calendar, 
   Inbox, 
-  X, 
-  LayoutGrid,
-  List,
   AlertCircle,
-  Trash2
+  Trash2,
+  RotateCcw
 } from 'lucide-react';
 
 export const FacilitatorAssignments = () => {
-  const [assignments, setAssignments] = useState(getFacilitatorAssignments);
+  const [assignments, setAssignments] = useState(() => (
+    isDemoSession() ? getFacilitatorAssignments() : []
+  ));
+  const [isLoading, setIsLoading] = useState(!isDemoSession());
   const [apiError, setApiError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
@@ -36,25 +39,33 @@ export const FacilitatorAssignments = () => {
   const [editingAssignment, setEditingAssignment] = useState(null);
   const [viewingAssignment, setViewingAssignment] = useState(null);
 
-  const currentCourse = mockFacilitatorCourses[0];
+  const currentCourse = CANONICAL_COURSES[0];
   const units = currentCourse?.units || [];
+  const requestIdRef = useRef(0);
 
   // Data fetching via API adapter
-  useEffect(() => {
-    let isMounted = true;
-    const fetchAssignments = async () => {
-      try {
-        const data = await assignmentApi.getAssignments();
-        if (isMounted && data) {
-          setAssignments(data);
-        }
-      } catch (err) {
-        if (isMounted) setApiError(err.message || 'Failed to sync assignments with server');
+  const fetchAssignments = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!isDemoSession()) setIsLoading(true);
+    setApiError(null);
+    try {
+      const data = await assignmentApi.getAssignments();
+      if (reqId === requestIdRef.current && data) {
+        setAssignments(Array.isArray(data) ? data : []);
       }
-    };
-    fetchAssignments();
-    return () => { isMounted = false; };
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setApiError(err.userFriendlyMessage || err.message || 'Failed to sync assignments with server');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchAssignments();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchAssignments]);
 
   // Filter & Search logic
   const filteredAssignments = useMemo(() => {
@@ -109,7 +120,8 @@ export const FacilitatorAssignments = () => {
         setAssignments(prev => [created, ...prev]);
       }
     } catch (err) {
-      setApiError(err.message || 'Failed to save assignment');
+      setApiError(err.userFriendlyMessage || err.message || 'Failed to save assignment');
+      throw err;
     }
   };
 
@@ -141,7 +153,7 @@ export const FacilitatorAssignments = () => {
   const hasActiveFilters = searchQuery !== '' || selectedStatus !== 'ALL' || selectedUnit !== 'ALL';
 
   return (
-    <div className="space-y-6 md:space-y-8">
+    <div className="space-y-4 md:space-y-5">
       {/* Top Page Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
         <div>
@@ -177,153 +189,74 @@ export const FacilitatorAssignments = () => {
 
       {/* API Notice / Error Banner if any */}
       {apiError && (
-        <div className="flex items-center justify-between p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
+        <div className="flex items-center justify-between gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>{apiError}</span>
           </div>
-          <button onClick={() => setApiError(null)} className="text-amber-700 hover:text-amber-900 font-bold text-sm px-1.5">×</button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="outline" size="sm" icon={RotateCcw} iconPosition="left" onClick={fetchAssignments}>
+              Retry
+            </Button>
+            <button onClick={() => setApiError(null)} className="text-amber-700 hover:text-amber-900 font-bold text-sm px-1.5">×</button>
+          </div>
         </div>
       )}
 
       {/* Summary Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 md:gap-4">
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Total Assignments
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-text-primary mt-2 block">
-            {totalCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Published & Active
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-blue mt-2 block">
-            {publishedCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            In Draft
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-warning mt-2 block">
-            {draftCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Closed / Archived
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-text-secondary mt-2 block">
-            {closedCount}
-          </span>
-        </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <KpiCard label="Total Assignments" value={totalCount} isLoading={isLoading} />
+        <KpiCard label="Published & Active" value={publishedCount} valueClassName="text-brand-blue" isLoading={isLoading} />
+        <KpiCard label="In Draft" value={draftCount} valueClassName="text-brand-warning" isLoading={isLoading} />
+        <KpiCard label="Closed / Archived" value={closedCount} valueClassName="text-brand-text-secondary" isLoading={isLoading} />
       </div>
 
       {/* Filter and Search Toolbar */}
-      <Card className="p-4 md:p-5 shadow-soft space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Search Input */}
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-brand-text-secondary absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by assignment title, sprint, or unit..."
-              className="w-full pl-10 pr-4 py-2 rounded-xl border border-brand-border bg-[#FBFBFA] text-xs font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue transition-colors"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-brand-text-secondary hover:text-brand-text-primary"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Controls: Status, Unit, and View Mode */}
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            {/* Status Pills */}
-            <div className="flex items-center bg-[#F4F4F0] p-1 rounded-xl">
-              {['ALL', 'PUBLISHED', 'DRAFT', 'CLOSED'].map((statusKey) => (
-                <button
-                  key={statusKey}
-                  onClick={() => setSelectedStatus(statusKey)}
-                  className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
-                    selectedStatus === statusKey
-                      ? 'bg-white text-brand-text-primary shadow-2xs'
-                      : 'text-brand-text-secondary hover:text-brand-text-primary'
-                  }`}
-                >
-                  {statusKey === 'ALL' ? 'All Status' : statusKey}
-                </button>
-              ))}
-            </div>
-
-            {/* Unit Dropdown */}
-            <select
-              value={selectedUnit}
-              onChange={(e) => setSelectedUnit(e.target.value)}
-              className="px-3 py-1.5 rounded-xl border border-brand-border bg-[#FBFBFA] text-brand-text-primary font-medium focus:outline-none focus:border-brand-blue"
-            >
-              <option value="ALL">All Units</option>
-              {units.map((u) => (
-                <option key={u.id} value={u.id}>Unit {u.unitNumber}: {u.title.substring(0, 24)}...</option>
-              ))}
-            </select>
-
-            {/* Clear Filters Button */}
-            {hasActiveFilters && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleClearFilters}
-                className="text-brand-error hover:bg-brand-error-bg"
-              >
-                Reset
-              </Button>
-            )}
-
-            {/* View Mode Toggle */}
-            <div className="hidden sm:flex items-center border border-brand-border rounded-xl p-0.5 bg-[#FBFBFA]">
-              <button
-                onClick={() => setViewMode('TABLE')}
-                className={`p-1.5 rounded-lg transition-colors ${viewMode === 'TABLE' ? 'bg-white text-brand-blue shadow-2xs' : 'text-brand-text-secondary'}`}
-                title="Table View"
-              >
-                <List className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => setViewMode('CARDS')}
-                className={`p-1.5 rounded-lg transition-colors ${viewMode === 'CARDS' ? 'bg-white text-brand-blue shadow-2xs' : 'text-brand-text-secondary'}`}
-                title="Grid Cards View"
-              >
-                <LayoutGrid className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Results Counter */}
-        <div className="flex items-center justify-between text-[11px] text-brand-text-secondary pt-1">
-          <span>
-            Showing <strong>{filteredAssignments.length}</strong> of {totalCount} assignments
-          </span>
-          {hasActiveFilters && (
-            <span className="text-brand-blue font-semibold">Active filter applied</span>
-          )}
-        </div>
-      </Card>
+      <FilterToolbar
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Search by assignment title, sprint, or unit..."
+        searchAriaLabel="Search assignments"
+        selects={[
+          {
+            key: 'unit',
+            ariaLabel: 'Filter by Unit',
+            value: selectedUnit,
+            onChange: setSelectedUnit,
+            className: 'max-w-[230px]',
+            options: [
+              { value: 'ALL', label: 'All Units' },
+              ...units.map((u) => ({ value: u.id, label: `Unit ${u.unitNumber}: ${u.title}` })),
+            ],
+          },
+        ]}
+        tabs={[
+          { value: 'ALL', label: 'All Status', count: totalCount },
+          { value: 'PUBLISHED', label: 'Published', count: publishedCount },
+          { value: 'DRAFT', label: 'Draft', count: draftCount },
+          { value: 'CLOSED', label: 'Closed', count: closedCount },
+        ]}
+        activeTab={selectedStatus}
+        onTabChange={setSelectedStatus}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        hasActiveFilters={hasActiveFilters}
+        onResetFilters={handleClearFilters}
+        resultCount={filteredAssignments.length}
+        totalCount={totalCount}
+        resultLabel="assignments"
+        activeFilterSummary={hasActiveFilters ? <span>Active filter applied</span> : null}
+      />
 
       {/* Main Content Area: Assignments List/Table */}
-      {filteredAssignments.length === 0 ? (
+      {isLoading ? (
+        <Card className="p-12 text-center shadow-soft">
+          <div className="flex flex-col items-center justify-center space-y-3">
+            <div className="w-8 h-8 rounded-full border-2 border-brand-blue border-t-transparent animate-spin" />
+            <p className="text-xs font-semibold text-brand-text-secondary">Loading assignments...</p>
+          </div>
+        </Card>
+      ) : filteredAssignments.length === 0 ? (
         /* Empty State */
         <Card className="p-12 text-center space-y-4 shadow-soft">
           <div className="w-12 h-12 rounded-2xl bg-[#F4F4F0] text-brand-text-secondary mx-auto flex items-center justify-center">
@@ -343,44 +276,49 @@ export const FacilitatorAssignments = () => {
         </Card>
       ) : viewMode === 'TABLE' ? (
         /* TABLE VIEW */
-        <div className="bg-white rounded-3xl border border-brand-border shadow-soft overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+        <div className="w-full max-w-full bg-white rounded-3xl border border-brand-border shadow-soft overflow-hidden">
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[860px] lg:table-fixed text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-brand-border bg-[#FCFCFA] text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider">
-                  <th className="py-3.5 px-5">Assignment & Unit</th>
-                  <th className="py-3.5 px-4">Status</th>
-                  <th className="py-3.5 px-4">Due Date</th>
-                  <th className="py-3.5 px-4">Marks</th>
-                  <th className="py-3.5 px-5">Submission Progress</th>
-                  <th className="py-3.5 px-5 text-right">Actions</th>
+                  <th className="py-3 px-5 w-[35%]">Assignment &amp; Unit</th>
+                  <th className="py-3 px-4 w-[11%]">Status</th>
+                  <th className="py-3 px-4 w-[13%]">Due Date</th>
+                  <th className="py-3 px-4 w-[9%]">Marks</th>
+                  <th className="py-3 px-4 w-[16%]">Submission Progress</th>
+                  <th className="py-3 px-5 w-[16%] text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-brand-border/60">
                 {filteredAssignments.map((asg) => {
-                  const percentSubmitted = Math.round((asg.submittedCount / asg.totalEnrolled) * 100);
+                  const totalEnrolled = asg.totalEnrolled > 0 ? asg.totalEnrolled : 0;
+                  const percentSubmitted = totalEnrolled > 0 ? Math.round((asg.submittedCount / totalEnrolled) * 100) : 0;
                   const isClosed = asg.status === 'CLOSED';
                   const isPublished = asg.status === 'PUBLISHED' || asg.status === 'ACTIVE';
 
                   return (
                     <tr 
                       key={asg.id}
-                      className="hover:bg-[#FCFCFA] transition-colors group"
+                      className="hover:bg-[#FCFCFA] transition-colors group align-middle"
                     >
                       {/* Assignment & Hierarchy */}
-                      <td className="py-4 px-5 max-w-xs sm:max-w-md">
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-brand-blue bg-brand-blue-light px-2 py-0.5 rounded-full">
+                      <td className="py-3.5 px-5 align-middle">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-brand-blue bg-brand-blue-light px-2.5 py-0.5 rounded-full whitespace-nowrap shrink-0">
                               {asg.sprint}
                             </span>
-                            <span className="text-[10px] text-brand-text-secondary truncate font-medium">
+                            <span
+                              className="text-[11px] text-brand-text-secondary truncate font-medium min-w-0"
+                              title={asg.unitTitle || 'Curriculum Unit'}
+                            >
                               {asg.unitTitle || 'Curriculum Unit'}
                             </span>
                           </div>
                           <h4 
                             onClick={() => handleOpenSpecsModal(asg)}
-                            className="text-xs font-bold text-brand-text-primary group-hover:text-brand-blue cursor-pointer transition-colors"
+                            className="text-xs font-bold text-brand-text-primary group-hover:text-brand-blue cursor-pointer transition-colors truncate"
+                            title={asg.title}
                           >
                             {asg.title}
                           </h4>
@@ -479,6 +417,18 @@ export const FacilitatorAssignments = () => {
                             </Button>
                           </Link>
 
+                          {/* Quick Publish button when in DRAFT */}
+                          {asg.status === 'DRAFT' && (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              onClick={() => handleToggleStatus(asg.id, 'PUBLISHED')}
+                              title="Publish Assignment to Students"
+                            >
+                              Publish
+                            </Button>
+                          )}
+
                           {/* Status toggle quick action */}
                           <select
                             value={asg.status}
@@ -519,11 +469,17 @@ export const FacilitatorAssignments = () => {
             return (
               <Card 
                 key={asg.id}
-                className="p-5 shadow-soft flex flex-col justify-between space-y-4 hover:border-[#D5D5CE] transition-all"
+                hover
+                className={`p-5 shadow-soft flex flex-col justify-between space-y-4 ${CLICKABLE_CARD_CLASSES}`}
+                {...getInteractiveCardProps({
+                  onActivate: () => handleOpenSpecsModal(asg),
+                  label: `Inspect assignment specs for ${asg.title}`,
+                  role: 'button',
+                })}
               >
                 <div className="space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-brand-blue bg-brand-blue-light px-2 py-0.5 rounded-full">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-brand-blue bg-brand-blue-light px-2.5 py-0.5 rounded-full whitespace-nowrap shrink-0">
                       {asg.sprint}
                     </span>
                     <Badge
@@ -607,16 +563,27 @@ export const FacilitatorAssignments = () => {
                     </button>
                   </div>
 
-                  <Link to={`/facilitator/submissions?assignmentId=${asg.id}`}>
-                    <Button
-                      variant={asg.pendingReviewCount > 0 ? 'primary' : 'outline'}
-                      size="sm"
-                      icon={Inbox}
-                      iconPosition="right"
-                    >
-                      Submissions
-                    </Button>
-                  </Link>
+                  <div className="flex items-center gap-1.5">
+                    {asg.status === 'DRAFT' && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => handleToggleStatus(asg.id, 'PUBLISHED')}
+                      >
+                        Publish
+                      </Button>
+                    )}
+                    <Link to={`/facilitator/submissions?assignmentId=${asg.id}`}>
+                      <Button
+                        variant={asg.pendingReviewCount > 0 ? 'primary' : 'outline'}
+                        size="sm"
+                        icon={Inbox}
+                        iconPosition="right"
+                      >
+                        Submissions
+                      </Button>
+                    </Link>
+                  </div>
                 </div>
               </Card>
             );

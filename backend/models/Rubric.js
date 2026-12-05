@@ -35,7 +35,21 @@ const rubricSchema = new mongoose.Schema(
     assignmentId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Assignment',
-      required: true,
+      required: false,
+      default: null,
+    },
+    title: {
+      type: String,
+      trim: true,
+    },
+    description: {
+      type: String,
+      trim: true,
+    },
+    status: {
+      type: String,
+      enum: ['DRAFT', 'PUBLISHED', 'draft', 'published'],
+      default: 'PUBLISHED',
     },
     criteria: {
       type: [criterionSchema],
@@ -63,5 +77,6 @@ const rubricSchema = new mongoose.Schema(
 )
 
 rubricSchema.index({ assignmentId: 1 })
+rubricSchema.index({ createdBy: 1 })
 
 module.exports = mongoose.model('Rubric', rubricSchema)

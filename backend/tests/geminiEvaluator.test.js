@@ -515,4 +515,195 @@ test('Gemini Evaluator Service Suite', async (t) => {
     assert.strictEqual(result.statusCode, 502)
     assert.match(result.error, /unparseable or non-JSON/i)
   })
+
+  await t.test('16. Transient 503 retries with bounded backoff and recovers cleanly when provider responds', async () => {
+    let attempts = 0
+    const validOutput = {
+      criteriaEvaluations: [
+        {
+          criterionIndex: 0,
+          criterionName: 'UI Screen Auto-Layout & Architecture',
+          ratio: 0.9,
+          status: 'PASS',
+          notes: 'Recovered after retry.',
+          observations: ['Frame layout structured'],
+          missing: [],
+          suggestions: [],
+        },
+        {
+          criterionIndex: 1,
+          criterionName: 'User Flow & Journey Mapping',
+          ratio: 0.85,
+          status: 'PASS',
+          notes: 'Clear branches.',
+          observations: ['Flow complete'],
+          missing: [],
+          suggestions: [],
+        },
+      ],
+      strengths: ['Good hierarchy'],
+      missingRequirements: [],
+      improvements: ['Refine micro-copy'],
+    }
+
+    const result = await geminiEvaluator.evaluateWithGemini(
+      { criteria, submission: mockSubmission },
+      {
+        apiKey: 'dummy-key',
+        maxRetries: 2,
+        retryDelayMs: 5,
+        generateContentImpl: async () => {
+          attempts += 1
+          if (attempts < 2) {
+            const err = new Error('This model is currently experiencing high demand')
+            err.status = 503
+            throw err
+          }
+          return JSON.stringify(validOutput)
+        },
+      }
+    )
+
+    assert.strictEqual(result.ok, true)
+    assert.strictEqual(attempts, 2)
+    assert.strictEqual(result.attempts, 2)
+  })
+
+  await t.test('17. Permanent errors (401) fail immediately without wasting retries and sanitize secrets', async () => {
+    let attempts = 0
+    const result = await geminiEvaluator.evaluateWithGemini(
+      { criteria, submission: mockSubmission },
+      {
+        apiKey: 'dummy-key',
+        maxRetries: 2,
+        retryDelayMs: 5,
+        fallbackModel: 'gemini-3.5-flash',
+        generateContentImpl: async () => {
+          attempts += 1
+          const err = new Error('API_KEY_INVALID for AIzaSyDummySecretValue123456')
+          err.status = 401
+          throw err
+        },
+      }
+    )
+
+    assert.strictEqual(result.ok, false)
+    assert.strictEqual(result.statusCode, 401)
+    assert.strictEqual(result.errorCategory, 'auth')
+    assert.strictEqual(attempts, 1)
+    assert.strictEqual(result.error.includes('AIzaSy'), false)
+    assert.strictEqual((result.errorDetails || '').includes('AIzaSy'), false)
+  })
+
+  await t.test('18. Exhausted transient 503 on configured primary triggers secondary fallbackModel safely', async () => {
+    const modelsTried = []
+    const validOutput = {
+      criteriaEvaluations: [
+        {
+          criterionIndex: 0,
+          criterionName: 'UI Screen Auto-Layout & Architecture',
+          ratio: 0.8,
+          status: 'PASS',
+          notes: 'Evaluated on fallback.',
+          observations: ['Observed structure'],
+          missing: [],
+          suggestions: [],
+        },
+        {
+          criterionIndex: 1,
+          criterionName: 'User Flow & Journey Mapping',
+          ratio: 0.8,
+          status: 'PASS',
+          notes: 'Evaluated flow.',
+          observations: ['Flow covered'],
+          missing: [],
+          suggestions: [],
+        },
+      ],
+      strengths: ['Clean flow'],
+      missingRequirements: [],
+      improvements: ['Polish contrast'],
+    }
+
+    const result = await geminiEvaluator.evaluateWithGemini(
+      { criteria, submission: mockSubmission },
+      {
+        apiKey: 'dummy-key',
+        model: 'gemini-3.8-flash',
+        fallbackModel: 'gemini-3.5-flash',
+        maxRetries: 1,
+        retryDelayMs: 5,
+        generateContentImpl: async ({ model }) => {
+          modelsTried.push(model)
+          if (model === 'gemini-3.8-flash') {
+            const err = new Error('503 UNAVAILABLE high demand')
+            err.status = 503
+            throw err
+          }
+          return JSON.stringify(validOutput)
+        },
+      }
+    )
+
+    assert.strictEqual(result.ok, true)
+    assert.strictEqual(result.model, 'gemini-3.5-flash')
+    assert.strictEqual(result.fallbackUsed, true)
+    assert.deepStrictEqual(modelsTried, ['gemini-3.8-flash', 'gemini-3.8-flash', 'gemini-3.5-flash'])
+  })
+
+  await t.test('19. Daily per-model quota (429 PerDay) fails fast on primary and recovers via fallbackModel', async () => {
+    const modelsTried = []
+    const validOutput = {
+      criteriaEvaluations: [
+        {
+          criterionIndex: 0,
+          criterionName: 'UI Screen Auto-Layout & Architecture',
+          ratio: 0.9,
+          status: 'PASS',
+          notes: 'Recovered from primary daily quota.',
+          observations: ['Auto-layout structure present'],
+          missing: [],
+          suggestions: [],
+        },
+        {
+          criterionIndex: 1,
+          criterionName: 'User Flow & Journey Mapping',
+          ratio: 0.8,
+          status: 'PASS',
+          notes: 'Branches documented.',
+          observations: ['Flow covered'],
+          missing: [],
+          suggestions: [],
+        },
+      ],
+      strengths: ['Clear layout'],
+      missingRequirements: [],
+      improvements: ['Refine microcopy'],
+    }
+
+    const result = await geminiEvaluator.evaluateWithGemini(
+      { criteria, submission: mockSubmission },
+      {
+        apiKey: 'dummy-key',
+        model: 'gemini-3.8-flash',
+        fallbackModel: 'gemini-3.5-flash',
+        maxRetries: 2,
+        retryDelayMs: 5,
+        generateContentImpl: async ({ model }) => {
+          modelsTried.push(model)
+          if (model === 'gemini-3.8-flash') {
+            const err = new Error('GenerateRequestsPerDayPerProjectPerModel-FreeTier limit: 20 exceeded')
+            err.status = 429
+            throw err
+          }
+          return JSON.stringify(validOutput)
+        },
+      }
+    )
+
+    assert.strictEqual(result.ok, true)
+    assert.strictEqual(result.model, 'gemini-3.5-flash')
+    assert.strictEqual(result.fallbackUsed, true)
+    assert.deepStrictEqual(modelsTried, ['gemini-3.8-flash', 'gemini-3.5-flash'])
+  })
 })

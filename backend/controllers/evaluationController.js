@@ -1,7 +1,10 @@
 const Assignment = require('../models/Assignment')
 const Evaluation = require('../models/Evaluation')
+const ReevaluationRequest = require('../models/ReevaluationRequest')
 const Rubric = require('../models/Rubric')
 const Submission = require('../models/Submission')
+const db = require('../config/db')
+const { buildReevaluationSummary } = require('./reevaluationController')
 const {
   fail,
   handleControllerError,
@@ -113,6 +116,23 @@ async function getSubmissionContext(id) {
   return { submission, assignment }
 }
 
+async function syncSubmissionStatusFromEvaluation(submissionId, evalStatus) {
+  if (!db.isDatabaseConnected || !db.isDatabaseConnected() || !submissionId) return
+  if (evalStatus === 'approved') {
+    await Submission.updateOne({ _id: submissionId }, { status: 'evaluated' })
+  } else if (evalStatus === 'ai_review_complete') {
+    await Submission.updateOne(
+      { _id: submissionId, status: { $in: ['submitted', 'processing', 'ai_review_complete'] } },
+      { status: 'ai_review_complete' },
+    )
+  } else if (evalStatus === 'draft' || evalStatus === 'facilitator_review') {
+    await Submission.updateOne(
+      { _id: submissionId, status: { $in: ['submitted', 'processing', 'ai_review_complete', 'facilitator_review'] } },
+      { status: 'facilitator_review' },
+    )
+  }
+}
+
 async function createEvaluation(req, res) {
   try {
     const context = await getSubmissionContext(req.params.submissionId)
@@ -137,6 +157,8 @@ async function createEvaluation(req, res) {
       reviewedAt: payload.status === 'approved' ? new Date() : undefined,
     })
 
+    await syncSubmissionStatusFromEvaluation(context.submission._id, evaluation.status)
+
     return ok(res, 201, evaluation)
   } catch (error) {
     return handleControllerError(res, error)
@@ -157,9 +179,45 @@ async function getSubmissionEvaluation(req, res) {
 
     const evaluation = await Evaluation.findOne({ submissionId: context.submission._id })
       .populate('assignmentId', 'title totalMarks')
-      .populate('studentId', 'name email')
+      .populate('studentId', 'name email avatar')
     if (!evaluation) return fail(res, 404, 'Evaluation not found')
-    return ok(res, 200, evaluation)
+
+    if (typeof Evaluation.populate === 'function' && evaluation._id) {
+      try {
+        await Evaluation.populate(evaluation, [
+          { path: 'reviewedBy', select: 'name email' },
+          { path: 'versions.reviewedBy', select: 'name email' },
+        ])
+      } catch {
+        // Non-fatal in mocked unit tests
+      }
+    }
+
+    const evalObj = evaluation.toObject ? evaluation.toObject() : { ...evaluation }
+    let latestReEval = null
+    if (db.isDatabaseConnected && db.isDatabaseConnected()) {
+      try {
+        latestReEval = await ReevaluationRequest.findOne({ evaluationId: evaluation._id }).sort({ createdAt: -1 })
+      } catch {
+        latestReEval = null
+      }
+    }
+    if (latestReEval) {
+      evalObj.reEvaluation = buildReevaluationSummary(latestReEval)
+    }
+
+    if (req.user.role === 'student') {
+      if (evalObj.status !== 'approved') {
+        return fail(res, 404, 'Evaluation not found')
+      }
+      delete evalObj.aiSuggestedMarks
+      delete evalObj.aiFeedback
+      delete evalObj.inspectionMetadata
+      delete evalObj.evidenceSummary
+      return ok(res, 200, evalObj)
+    }
+
+    return ok(res, 200, evalObj)
   } catch (error) {
     return handleControllerError(res, error)
   }
@@ -180,6 +238,17 @@ async function getEvaluation(req, res) {
       evaluation = await Evaluation.findOne({ submissionId: id })
         .populate('assignmentId', 'title totalMarks')
         .populate('studentId', 'name email')
+    }
+
+    if (evaluation && typeof Evaluation.populate === 'function' && evaluation._id) {
+      try {
+        await Evaluation.populate(evaluation, [
+          { path: 'reviewedBy', select: 'name email' },
+          { path: 'versions.reviewedBy', select: 'name email' },
+        ])
+      } catch {
+        // Non-fatal in mocked unit tests
+      }
     }
 
     if (!evaluation) {
@@ -212,16 +281,30 @@ async function getEvaluation(req, res) {
     if (!evalObj.assignmentId || typeof evalObj.assignmentId !== 'object') {
       evalObj.assignmentId = assignment
     }
+    if (submission.figmaUrl && !evalObj.figmaUrl) {
+      evalObj.figmaUrl = submission.figmaUrl
+    }
+
+    let latestReEval = null
+    if (db.isDatabaseConnected && db.isDatabaseConnected()) {
+      try {
+        latestReEval = await ReevaluationRequest.findOne({ evaluationId: evaluation._id }).sort({ createdAt: -1 })
+      } catch {
+        latestReEval = null
+      }
+    }
+    if (latestReEval) {
+      evalObj.reEvaluation = buildReevaluationSummary(latestReEval)
+    }
 
     if (req.user.role === 'student') {
+      if (evalObj.status !== 'approved') {
+        return fail(res, 404, 'Evaluation not found')
+      }
       delete evalObj.aiSuggestedMarks
       delete evalObj.aiFeedback
       delete evalObj.inspectionMetadata
       delete evalObj.evidenceSummary
-      if (evalObj.status !== 'approved') {
-        delete evalObj.finalMarks
-        delete evalObj.facilitatorMarks
-      }
     }
 
     return ok(res, 200, evalObj)
@@ -243,6 +326,7 @@ async function updateEvaluation(req, res) {
     context.evaluation.reviewedBy = req.user.userId
     if (payload.status === 'approved') context.evaluation.reviewedAt = new Date()
     await context.evaluation.save()
+    await syncSubmissionStatusFromEvaluation(context.submission._id, context.evaluation.status)
     return ok(res, 200, context.evaluation)
   } catch (error) {
     return handleControllerError(res, error)
@@ -257,16 +341,44 @@ async function generateAiDraft(req, res) {
       return fail(res, 403, 'You do not own this assignment')
     }
 
-    const rubric = await Rubric.findOne({ assignmentId: context.assignment._id })
+    let existingEvaluation = await Evaluation.findOne({ submissionId: context.submission._id })
+    if (existingEvaluation && existingEvaluation.status === 'approved') {
+      return fail(res, 409, 'Submission evaluation is already finalized and cannot be overwritten by AI')
+    }
+
+    let rubric = context.assignment.rubricId
+      ? await Rubric.findById(context.assignment.rubricId)
+      : null
+    if (!rubric) {
+      rubric = await Rubric.findOne({ assignmentId: context.assignment._id })
+    }
     const criteria = rubric?.criteria || []
     const sub = context.submission
 
-    // 1. Inspect Figma design if valid Figma URL is supplied (via figmaInspector)
+    // 1. Inspect Figma/FigJam design, or use compatible uploaded plugin evidence when REST is unavailable/preferred
     let inspectionResult = null
-    const figmaValidation = validateFigmaUrl(sub.figmaUrl, { optional: true })
+    const designUrl = sub.figmaUrl || sub.figjamUrl || ''
+    const figmaValidation = validateFigmaUrl(designUrl, { optional: true })
+    const hasUploadedPluginEvidence = Boolean(sub.alternativeEvidence && sub.alternativeEvidence.ok)
+    const figmaEvidenceCache = require('../services/figmaEvidenceCache')
+    const cooldownState = await figmaEvidenceCache.getActiveCooldown()
 
-    if (figmaValidation.isValid && figmaValidation.fileKey) {
-      inspectionResult = await figmaInspector.inspectFigmaDesign(sub.figmaUrl)
+    if (hasUploadedPluginEvidence && (req.body?.preferUploadedEvidence || cooldownState.active || !process.env.FIGMA_ACCESS_TOKEN)) {
+      inspectionResult = sub.alternativeEvidence
+    } else if (figmaValidation.isValid && figmaValidation.fileKey) {
+      inspectionResult = await figmaInspector.inspectFigmaDesign(designUrl, {
+        includeImages: true,
+        studentId: sub.studentId,
+        submissionId: sub._id,
+        assignmentId: context.assignment._id,
+        submissionSubmittedAt: sub.submittedAt,
+        forceRefresh: Boolean(req.body?.forceRefresh),
+      })
+      if (!inspectionResult?.ok && hasUploadedPluginEvidence) {
+        inspectionResult = sub.alternativeEvidence
+      }
+    } else if (hasUploadedPluginEvidence) {
+      inspectionResult = sub.alternativeEvidence
     }
 
     // 2. Prepare evaluation draft with bounded evidence and rubric criteria
@@ -274,6 +386,9 @@ async function generateAiDraft(req, res) {
       criteria,
       submission: sub,
       assignmentTotalMarks: context.assignment.totalMarks || 100,
+      assignmentTitle: context.assignment.title || '',
+      assignmentDescription: context.assignment.description || '',
+      assignmentRequirements: context.assignment.requirements || [],
       inspectionResult,
     })
 
@@ -282,13 +397,14 @@ async function generateAiDraft(req, res) {
     }
 
     // 3. Persist evaluation draft to MongoDB
-    let evaluation = await Evaluation.findOne({ submissionId: context.submission._id })
+    let evaluation = existingEvaluation
     if (evaluation) {
       evaluation.criteriaResults = draftData.criteriaResults
       evaluation.aiFeedback = draftData.aiFeedback
       evaluation.aiSuggestedMarks = draftData.aiSuggestedMarks
       evaluation.inspectionMetadata = draftData.inspectionMetadata
       evaluation.evidenceSummary = draftData.evidenceSummary
+      evaluation.pipelineVersion = draftData.pipelineVersion || 2
       evaluation.status = 'ai_review_complete'
       await evaluation.save()
     } else {
@@ -301,9 +417,12 @@ async function generateAiDraft(req, res) {
         aiSuggestedMarks: draftData.aiSuggestedMarks,
         inspectionMetadata: draftData.inspectionMetadata,
         evidenceSummary: draftData.evidenceSummary,
+        pipelineVersion: draftData.pipelineVersion || 2,
         status: 'ai_review_complete',
       })
     }
+
+    await syncSubmissionStatusFromEvaluation(context.submission._id, 'ai_review_complete')
 
     return ok(res, 200, evaluation)
   } catch (error) {
@@ -316,6 +435,7 @@ module.exports = {
   generateAiDraft,
   getEvaluation,
   getSubmissionEvaluation,
+  syncSubmissionStatusFromEvaluation,
   updateEvaluation,
 }
 

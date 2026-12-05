@@ -47,11 +47,16 @@ export const FacilitatorAuthProvider = ({ children }) => {
       .then((beUser) => {
         if (beUser && beUser.role === 'facilitator') {
           const activeUser = {
-            ...mockFacilitatorUser,
             id: beUser.id || beUser._id,
-            name: beUser.name,
-            email: beUser.email,
-            role: 'Lead Design Facilitator'
+            name: beUser.name || '',
+            email: beUser.email || '',
+            role: 'Lead Design Facilitator',
+            backendRole: 'facilitator',
+            cohort: beUser.cohort || 'Cohort 4 • UI/UX Product Design',
+            organization: beUser.organization || 'Barabari Collective Design Studio',
+            bio: beUser.bio || '',
+            officeHours: beUser.officeHours || '',
+            avatar: beUser.avatar || '',
           };
           setFacilitator(activeUser);
           localStorage.setItem('barabari_facilitator_user', JSON.stringify(activeUser));
@@ -127,11 +132,16 @@ export const FacilitatorAuthProvider = ({ children }) => {
     }
 
     const formattedUser = {
-      ...mockFacilitatorUser,
-      id: activeUser?.id || activeUser?._id || mockFacilitatorUser.id,
-      name: activeUser?.name || mockFacilitatorUser.name,
-      email: activeUser?.email || email,
-      role: 'Lead Design Facilitator'
+      id: activeUser?.id || activeUser?._id || '',
+      name: activeUser?.name || '',
+      email: activeUser?.email || email || '',
+      role: 'Lead Design Facilitator',
+      backendRole: 'facilitator',
+      cohort: activeUser?.cohort || 'Cohort 4 • UI/UX Product Design',
+      organization: activeUser?.organization || 'Barabari Collective Design Studio',
+      bio: activeUser?.bio || '',
+      officeHours: activeUser?.officeHours || '',
+      avatar: activeUser?.avatar || '',
     };
 
     localStorage.setItem('barabari_facilitator_user', JSON.stringify(formattedUser));

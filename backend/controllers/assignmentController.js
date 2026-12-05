@@ -1,6 +1,14 @@
 const Assignment = require('../models/Assignment')
 const Rubric = require('../models/Rubric')
 const Submission = require('../models/Submission')
+const User = require('../models/User')
+const {
+  DEFAULT_COHORT,
+  DEFAULT_COURSE_ID,
+  findCourseById,
+  findUnitById,
+  getDefaultUnit,
+} = require('../config/curriculum')
 const {
   fail,
   handleControllerError,
@@ -12,12 +20,29 @@ const {
 
 function assignmentPayload(body) {
   const payload = {}
-  const stringFields = ['title', 'description', 'instructions', 'assignmentType', 'deadline', 'status']
+  const stringFields = [
+    'title',
+    'description',
+    'instructions',
+    'assignmentType',
+    'deadline',
+    'status',
+    'courseId',
+    'courseTitle',
+    'cohort',
+    'unitId',
+    'unitTitle',
+    'phase',
+  ]
 
   for (const field of stringFields) {
     if (body[field] !== undefined) {
       payload[field] = field === 'deadline' ? body[field] : normalizeString(body[field])
     }
+  }
+
+  if (body.unitNumber !== undefined) {
+    payload.unitNumber = Number(body.unitNumber)
   }
 
   if (body.requirements !== undefined) {
@@ -28,7 +53,88 @@ function assignmentPayload(body) {
     payload.totalMarks = Number(body.totalMarks)
   }
 
+  if (body.rubricId !== undefined) {
+    payload.rubricId = body.rubricId === null || body.rubricId === '' ? null : String(body.rubricId).trim()
+  }
+
   return payload
+}
+
+function applyCanonicalCurriculum(payload, existingAssignment = null) {
+  const targetCourseId = payload.courseId || existingAssignment?.courseId || DEFAULT_COURSE_ID
+  const targetUnitId = payload.unitId || existingAssignment?.unitId
+
+  if (payload.courseId) {
+    const course = findCourseById(payload.courseId)
+    if (!course) {
+      return { error: 'Invalid course ID' }
+    }
+  }
+
+  if (targetUnitId) {
+    const unitMatch = findUnitById(targetUnitId, targetCourseId)
+    if (!unitMatch) {
+      return { error: 'Invalid curriculum unit ID' }
+    }
+    return {
+      curriculum: {
+        courseId: unitMatch.course.id,
+        courseTitle: unitMatch.course.title,
+        cohort: payload.cohort || unitMatch.course.cohort,
+        unitId: unitMatch.unit.id,
+        unitNumber: unitMatch.unit.unitNumber,
+        unitTitle: unitMatch.unit.title,
+        phase: payload.phase || unitMatch.unit.phase,
+      },
+    }
+  }
+
+  if (!existingAssignment) {
+    const { course, unit } = getDefaultUnit()
+    return {
+      curriculum: {
+        courseId: course.id,
+        courseTitle: course.title,
+        cohort: payload.cohort || course.cohort,
+        unitId: unit.id,
+        unitNumber: unit.unitNumber,
+        unitTitle: unit.title,
+        phase: payload.phase || unit.phase,
+      },
+    }
+  }
+
+  return { curriculum: {} }
+}
+
+async function resolveStudentEnrollment(req) {
+  let user = null
+  try {
+    if (req.user?.userId) {
+      user = await User.findById(req.user.userId).select('courseId cohort enrolledCourseIds')
+    }
+  } catch {
+    user = null
+  }
+
+  const courseId = user?.courseId || req.user?.courseId || DEFAULT_COURSE_ID
+  const cohort = user?.cohort || req.user?.cohort || DEFAULT_COHORT
+  const enrolledCourseIds =
+    Array.isArray(user?.enrolledCourseIds) && user.enrolledCourseIds.length > 0
+      ? user.enrolledCourseIds
+      : (Array.isArray(req.user?.enrolledCourseIds) && req.user.enrolledCourseIds.length > 0
+          ? req.user.enrolledCourseIds
+          : [courseId])
+
+  return { courseId, cohort, enrolledCourseIds }
+}
+
+function isStudentEnrolledInAssignment(enrollment, assignment) {
+  const asgCourseId = assignment.courseId || DEFAULT_COURSE_ID
+  const asgCohort = assignment.cohort || DEFAULT_COHORT
+  const hasCourse = enrollment.enrolledCourseIds.includes(asgCourseId)
+  const hasCohort = !enrollment.cohort || asgCohort === enrollment.cohort
+  return hasCourse && hasCohort
 }
 
 function validateAssignmentPayload(payload, isUpdate = false) {
@@ -51,13 +157,37 @@ function validateAssignmentPayload(payload, isUpdate = false) {
   return null
 }
 
+async function resolveValidatedRubricId(rubricId, userId) {
+  if (rubricId === undefined) return { provided: false }
+  if (rubricId === null) return { provided: true, rubricId: null }
+  if (!isValidObjectId(rubricId)) return { error: [400, 'Invalid rubric ID'] }
+
+  const rubric = await Rubric.findById(rubricId)
+  if (!rubric) return { error: [404, 'Selected rubric not found'] }
+  if (rubric.createdBy && rubric.createdBy.toString() !== userId) {
+    return { error: [403, 'You do not own the selected rubric'] }
+  }
+  return { provided: true, rubricId: rubric._id }
+}
+
 async function createAssignment(req, res) {
   try {
     const payload = assignmentPayload(req.body || {})
     const validationError = validateAssignmentPayload(payload)
     if (validationError) return fail(res, 400, validationError)
 
-    const assignment = await Assignment.create({ ...payload, createdBy: req.user.userId })
+    const { curriculum, error: curriculumError } = applyCanonicalCurriculum(payload)
+    if (curriculumError) return fail(res, 400, curriculumError)
+
+    const rubricCheck = await resolveValidatedRubricId(payload.rubricId, req.user.userId)
+    if (rubricCheck.error) return fail(res, rubricCheck.error[0], rubricCheck.error[1])
+
+    const assignment = await Assignment.create({
+      ...payload,
+      ...curriculum,
+      rubricId: rubricCheck.provided ? rubricCheck.rubricId : null,
+      createdBy: req.user.userId,
+    })
     return ok(res, 201, assignment)
   } catch (error) {
     return handleControllerError(res, error)
@@ -66,7 +196,28 @@ async function createAssignment(req, res) {
 
 async function listAssignments(req, res) {
   try {
-    const filter = req.user.role === 'facilitator' ? { createdBy: req.user.userId } : { status: 'active' }
+    if (req.user.role === 'facilitator') {
+      const assignments = await Assignment.find({ createdBy: req.user.userId }).sort({ createdAt: -1 })
+      return ok(res, 200, assignments)
+    }
+
+    const enrollment = await resolveStudentEnrollment(req)
+    const includesDefaultCourse = enrollment.enrolledCourseIds.includes(DEFAULT_COURSE_ID)
+    const includesDefaultCohort = enrollment.cohort === DEFAULT_COHORT
+
+    const courseMatch = includesDefaultCourse
+      ? { $or: [{ courseId: { $in: enrollment.enrolledCourseIds } }, { courseId: { $exists: false } }, { courseId: null }] }
+      : { courseId: { $in: enrollment.enrolledCourseIds } }
+
+    const cohortMatch = includesDefaultCohort
+      ? { $or: [{ cohort: enrollment.cohort }, { cohort: { $exists: false } }, { cohort: null }] }
+      : { cohort: enrollment.cohort }
+
+    const filter = {
+      status: 'active',
+      $and: [courseMatch, cohortMatch],
+    }
+
     const assignments = await Assignment.find(filter).sort({ createdAt: -1 })
     return ok(res, 200, assignments)
   } catch (error) {
@@ -81,8 +232,14 @@ async function getAssignment(req, res) {
     const assignment = await Assignment.findById(req.params.id)
     if (!assignment) return fail(res, 404, 'Assignment not found')
 
-    if (req.user.role === 'student' && assignment.status !== 'active') {
-      return fail(res, 404, 'Assignment not found')
+    if (req.user.role === 'student') {
+      if (assignment.status !== 'active') {
+        return fail(res, 404, 'Assignment not found')
+      }
+      const enrollment = await resolveStudentEnrollment(req)
+      if (!isStudentEnrolledInAssignment(enrollment, assignment)) {
+        return fail(res, 403, 'You are not enrolled in the course or cohort for this assignment')
+      }
     }
 
     if (req.user.role === 'facilitator' && assignment.createdBy.toString() !== req.user.userId) {
@@ -109,7 +266,16 @@ async function updateAssignment(req, res) {
     const validationError = validateAssignmentPayload(payload, true)
     if (validationError) return fail(res, 400, validationError)
 
-    Object.assign(assignment, payload)
+    const { curriculum, error: curriculumError } = applyCanonicalCurriculum(payload, assignment)
+    if (curriculumError) return fail(res, 400, curriculumError)
+
+    const rubricCheck = await resolveValidatedRubricId(payload.rubricId, req.user.userId)
+    if (rubricCheck.error) return fail(res, rubricCheck.error[0], rubricCheck.error[1])
+    if (rubricCheck.provided) {
+      payload.rubricId = rubricCheck.rubricId
+    }
+
+    Object.assign(assignment, payload, curriculum)
     await assignment.save()
     return ok(res, 200, assignment)
   } catch (error) {
@@ -130,7 +296,19 @@ async function deleteAssignment(req, res) {
     const hasSubmissions = await Submission.exists({ assignmentId: assignment._id })
     if (hasSubmissions) return fail(res, 409, 'Assignment cannot be deleted after submissions exist')
 
-    await Rubric.deleteMany({ assignmentId: assignment._id })
+    const ownedRubrics = await Rubric.find({ assignmentId: assignment._id }).select('_id')
+    for (const rub of ownedRubrics) {
+      const referencedElsewhere = await Assignment.exists({
+        _id: { $ne: assignment._id },
+        rubricId: rub._id,
+      })
+      if (!referencedElsewhere) {
+        await rub.deleteOne()
+      } else {
+        rub.assignmentId = null
+        await rub.save()
+      }
+    }
     await assignment.deleteOne()
     return ok(res, 200, { message: 'Assignment deleted' })
   } catch (error) {
@@ -142,7 +320,9 @@ module.exports = {
   createAssignment,
   deleteAssignment,
   getAssignment,
+  isStudentEnrolledInAssignment,
   listAssignments,
+  resolveStudentEnrollment,
   updateAssignment,
 }
 

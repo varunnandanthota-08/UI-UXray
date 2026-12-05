@@ -10,7 +10,7 @@ export const Card = ({
   return (
     <div
       onClick={onClick}
-      className={`bg-brand-surface rounded-2xl border border-brand-border p-5 md:p-6 transition-all duration-200 shadow-soft ${
+      className={`bg-brand-surface rounded-2xl border border-brand-border p-4 sm:p-5 transition-all duration-200 shadow-soft ${
         hover ? 'hover:shadow-card-hover hover:border-[#D5D5CE] cursor-pointer' : ''
       } ${className}`}
       {...props}

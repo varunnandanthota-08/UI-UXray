@@ -4,6 +4,8 @@
  * submissions, evaluations, re-evaluations, and profile management with localStorage persistence.
  */
 
+import { CANONICAL_COURSES } from '../data/curriculum';
+
 const STORAGE_KEYS = {
   SUBMISSIONS: 'barabari_mock_submissions',
   RE_EVALUATIONS: 'barabari_mock_reevaluations',
@@ -190,7 +192,7 @@ const mockAssignments = {
     unitId: 'unit-3',
     courseId: 'course-uiux-101',
     courseTitle: 'UI/UX Product Design',
-    unitTitle: 'Visual Design Systems & Auto-Layout in Figma',
+    unitTitle: 'Visual Design Rigor & Pixel Recreation',
     title: 'Recreated a Real Screen in Figma',
     phase: 'UI Fundamentals',
     maxScore: 20,
@@ -262,7 +264,7 @@ const mockAssignments = {
     unitId: 'unit-4',
     courseId: 'course-uiux-101',
     courseTitle: 'UI/UX Product Design',
-    unitTitle: 'Interaction Design & Micro-motion',
+    unitTitle: 'Interactive Prototyping & Motion Easing',
     title: 'One Clickable Prototype with Motion',
     phase: 'UI Fundamentals',
     maxScore: 20,
@@ -347,7 +349,7 @@ const mockAssignments = {
     unitId: 'unit-5',
     courseId: 'course-uiux-101',
     courseTitle: 'UI/UX Product Design',
-    unitTitle: 'Design Systems at Scale & Component Variants',
+    unitTitle: 'Design Systems & Component Libraries',
     title: 'I Designed With AI and Beat It',
     phase: 'AI & Human Co-Design',
     maxScore: 20,
@@ -407,7 +409,7 @@ const mockAssignments = {
     unitId: 'unit-6',
     courseId: 'course-uiux-101',
     courseTitle: 'UI/UX Product Design',
-    unitTitle: 'Production UI/UX: The Shipped Product',
+    unitTitle: 'AI Product Design & Capstone',
     title: "AI Landing Page You'd Ship",
     phase: 'Capstone & Production UI',
     maxScore: 25,
@@ -463,114 +465,26 @@ const mockAssignments = {
   }
 };
 
+const mockCourseSeed = CANONICAL_COURSES[0];
+const unitDefaultMeta = {
+  'unit-1': { status: 'COMPLETED', assignmentId: 'asg-1', assignmentTitle: 'I Interviewed Two Users and This Surprised Me', assignmentStatus: 'EVALUATED', score: '18/20', marks: 20, deadline: '10 Aug 2026' },
+  'unit-2': { status: 'COMPLETED', assignmentId: 'asg-2', assignmentTitle: 'Friction Map: A Flow You Can Fix', assignmentStatus: 'EVALUATED', score: '15/20', marks: 20, deadline: '25 Aug 2026' },
+  'unit-3': { status: 'COMPLETED', assignmentId: 'asg-3', assignmentTitle: 'Recreated a Real Screen in Figma', assignmentStatus: 'EVALUATED', score: '17/20', marks: 20, deadline: '10 Sep 2026' },
+  'unit-4': { status: 'CURRENT', assignmentId: 'asg-4', assignmentTitle: 'One Clickable Prototype with Motion', assignmentStatus: 'IN_PROGRESS', score: null, marks: 20, deadline: '22 Sep 2026' },
+  'unit-5': { status: 'NOT_STARTED', assignmentId: 'asg-5', assignmentTitle: 'I Designed With AI and Beat It', assignmentStatus: 'NOT_STARTED', score: null, marks: 20, deadline: '05 Oct 2026' },
+  'unit-6': { status: 'NOT_STARTED', assignmentId: 'asg-6', assignmentTitle: "AI Landing Page You'd Ship", assignmentStatus: 'NOT_STARTED', score: null, marks: 25, deadline: '20 Oct 2026' },
+};
+
 const mockCourses = [
   {
-    id: 'course-uiux-101',
-    title: 'UI/UX Product Design',
-    code: 'UX-PD-2026',
-    phase: 'UI Fundamentals',
-    description: 'Master human-centered product design, design systems, generative research, and high-fidelity interactive prototyping.',
-    progress: 60,
-    totalUnits: 10,
+    ...mockCourseSeed,
+    progress: 50,
     completedUnits: 3,
-    currentUnitTitle: 'Week 8 • Interaction Design & Micro-motion',
-    facilitator: {
-      name: 'Rohan Mehta',
-      role: 'Lead Design Facilitator',
-      avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=100&auto=format&fit=crop&q=80'
-    },
-    units: [
-      {
-        id: 'unit-1',
-        unitNumber: 1,
-        title: 'Design Research Foundations',
-        shortTitle: 'Generative User Research',
-        description: 'Interviewing users, cognitive biases, unearthing root friction, and building actionable personas.',
-        objective: 'Learn how to listen without leading, uncover unarticulated friction, and document unexpected behavioral patterns.',
-        status: 'COMPLETED',
-        assignmentId: 'asg-1',
-        assignmentTitle: 'I Interviewed Two Users and This Surprised Me',
-        assignmentStatus: 'EVALUATED',
-        score: '18/20',
-        marks: 20,
-        deadline: '10 Aug 2026'
-      },
-      {
-        id: 'unit-2',
-        unitNumber: 2,
-        title: 'User Flows & Friction',
-        shortTitle: 'Information Architecture',
-        description: 'User journeys, service blueprints, identifying friction drop-offs, and micro-flows.',
-        objective: 'Develop rigorous heuristic analysis capabilities and visual journey mapping skills.',
-        status: 'COMPLETED',
-        assignmentId: 'asg-2',
-        assignmentTitle: 'Friction Map: A Flow You Can Fix',
-        assignmentStatus: 'EVALUATED',
-        score: '15/20',
-        marks: 20,
-        deadline: '25 Aug 2026'
-      },
-      {
-        id: 'unit-3',
-        unitNumber: 3,
-        title: 'UI Fundamentals',
-        shortTitle: 'Visual Systems in Figma',
-        description: 'Tokens, typography scales, 8pt spatial rhythm, nested auto-layout, and pixel precision.',
-        objective: 'Achieve mastery over Figma auto-layout, spacing variables, component typography, and pixel fidelity.',
-        status: 'COMPLETED',
-        assignmentId: 'asg-3',
-        assignmentTitle: 'Recreated a Real Screen in Figma',
-        assignmentStatus: 'EVALUATED',
-        score: '17/20',
-        marks: 20,
-        deadline: '10 Sep 2026'
-      },
-      {
-        id: 'unit-4',
-        unitNumber: 4,
-        title: 'Interaction Design',
-        shortTitle: 'Micro-motion & States',
-        description: 'State transitions, smart animation, gestures, micro-feedback, and interactive prototype routing.',
-        objective: 'Demonstrate functional interaction design, purpose-driven micro-motion, and robust prototype navigation.',
-        status: 'CURRENT', // CURRENT / IN_PROGRESS
-        assignmentId: 'asg-4',
-        assignmentTitle: 'One Clickable Prototype with Motion',
-        assignmentStatus: 'IN_PROGRESS',
-        score: null,
-        marks: 20,
-        deadline: '22 Sep 2026'
-      },
-      {
-        id: 'unit-5',
-        unitNumber: 5,
-        title: 'AI-Native Design',
-        shortTitle: 'Component Variants & Systems',
-        description: 'Multi-brand component tokens, accessible states, slot architecture, and co-designing with generative AI.',
-        objective: 'Learn how to leverage AI as a raw generator while maintaining superior human design taste and usability judgment.',
-        status: 'NOT_STARTED',
-        assignmentId: 'asg-5',
-        assignmentTitle: 'I Designed With AI and Beat It',
-        assignmentStatus: 'NOT_STARTED',
-        score: null,
-        marks: 20,
-        deadline: '05 Oct 2026'
-      },
-      {
-        id: 'unit-6',
-        unitNumber: 6,
-        title: 'Production UI/UX: The Shipped Product',
-        shortTitle: 'Production UI/UX',
-        description: 'Design hand-off, edge cases, responsive breakpoint choreography, and launch readiness.',
-        objective: 'Master responsive storytelling, value proposition hierarchy, and component production readiness.',
-        status: 'NOT_STARTED',
-        assignmentId: 'asg-6',
-        assignmentTitle: "AI Landing Page You'd Ship",
-        assignmentStatus: 'NOT_STARTED',
-        score: null,
-        marks: 25,
-        deadline: '20 Oct 2026'
-      }
-    ]
+    currentUnitTitle: 'Unit 04 • Interactive Prototyping & Motion Easing',
+    units: mockCourseSeed.units.map((u) => ({
+      ...u,
+      ...(unitDefaultMeta[u.id] || {}),
+    })),
   }
 ];
 
@@ -582,7 +496,7 @@ const initialSubmissions = [
     courseId: 'course-uiux-101',
     courseTitle: 'UI/UX Product Design',
     unitId: 'unit-3',
-    unitTitle: 'Visual Design Systems & Auto-Layout in Figma',
+    unitTitle: 'Visual Design Rigor & Pixel Recreation',
     submittedAt: '2026-09-10T14:22:00Z',
     status: 'PUBLISHED',
     score: 17,
@@ -915,6 +829,25 @@ export const mockStudentService = {
     const submissions = getStoredSubmissions();
     const courses = mockCourses.map((c) => {
       const units = (c.units || []).map((u) => {
+        const unitAsgs = Object.values(mockAssignments)
+          .filter((a) => a.unitId === u.id)
+          .map((asg) => {
+            const sub = submissions.find((s) => s.assignmentId === asg.id);
+            let draft = null;
+            try {
+              const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`${STORAGE_KEYS.DRAFTS}${asg.id}`) : null;
+              if (raw) draft = JSON.parse(raw);
+            } catch (_) {}
+            const isPub = Boolean(sub && (sub.status === 'PUBLISHED' || sub.status === 'APPROVED' || sub.evaluationStatus === 'FINALIZED') && sub.evaluationId);
+            return {
+              ...asg,
+              status: isPub ? 'PUBLISHED' : (sub ? (sub.status || 'SUBMITTED') : (draft ? 'IN_PROGRESS' : asg.status)),
+              submissionId: sub?.id || null,
+              evaluationId: sub?.evaluationId || null,
+              hasDraft: Boolean(draft && (draft.figmaUrl || draft.artifactValues)),
+            };
+          });
+
         const sub = submissions.find((s) => s.assignmentId === u.assignmentId);
         let draft = null;
         try {
@@ -926,6 +859,7 @@ export const mockStudentService = {
           const isPublished = (sub.status === 'PUBLISHED' || sub.status === 'APPROVED' || sub.evaluationStatus === 'FINALIZED') && Boolean(sub.evaluationId);
           return {
             ...u,
+            assignments: unitAsgs,
             status: isPublished ? 'COMPLETED' : (u.status || 'CURRENT'),
             assignmentStatus: isPublished ? 'PUBLISHED' : (sub.status || 'SUBMITTED'),
             submissionId: sub.id,
@@ -937,11 +871,12 @@ export const mockStudentService = {
         if (draft && (draft.figmaUrl || draft.artifactValues)) {
           return {
             ...u,
+            assignments: unitAsgs,
             assignmentStatus: 'IN_PROGRESS',
             hasDraft: true
           };
         }
-        return u;
+        return { ...u, assignments: unitAsgs };
       });
       return { ...c, units };
     });
@@ -949,38 +884,9 @@ export const mockStudentService = {
   },
 
   getCourse: async (courseId) => {
-    const rawCourse = mockCourses.find((c) => c.id === courseId) || mockCourses[0];
-    const submissions = getStoredSubmissions();
-    const units = (rawCourse.units || []).map((u) => {
-      const sub = submissions.find((s) => s.assignmentId === u.assignmentId);
-      let draft = null;
-      try {
-        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`${STORAGE_KEYS.DRAFTS}${u.assignmentId}`) : null;
-        if (raw) draft = JSON.parse(raw);
-      } catch (_) {}
-
-      if (sub) {
-        const isPublished = (sub.status === 'PUBLISHED' || sub.status === 'APPROVED' || sub.evaluationStatus === 'FINALIZED') && Boolean(sub.evaluationId);
-        return {
-          ...u,
-          status: isPublished ? 'COMPLETED' : (u.status || 'CURRENT'),
-          assignmentStatus: isPublished ? 'PUBLISHED' : (sub.status || 'SUBMITTED'),
-          submissionId: sub.id,
-          submissionStatus: sub.status,
-          evaluationId: sub.evaluationId || null,
-          score: isPublished && sub.score !== null && sub.score !== undefined ? `${sub.score}/${sub.maxScore || 20}` : null
-        };
-      }
-      if (draft && (draft.figmaUrl || draft.artifactValues)) {
-        return {
-          ...u,
-          assignmentStatus: 'IN_PROGRESS',
-          hasDraft: true
-        };
-      }
-      return u;
-    });
-    return { success: true, data: { ...rawCourse, units } };
+    const res = await mockStudentService.getCourses();
+    const course = res.data.find((c) => c.id === courseId) || res.data[0];
+    return { success: true, data: course };
   },
 
   getUnit: async (unitId) => {
@@ -989,35 +895,40 @@ export const mockStudentService = {
       const unitIndex = course.units.findIndex((u) => u.id === unitId);
       if (unitIndex !== -1) {
         const rawUnit = course.units[unitIndex];
-        const sub = submissions.find((s) => s.assignmentId === rawUnit.assignmentId);
-        let draft = null;
-        try {
-          const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`${STORAGE_KEYS.DRAFTS}${rawUnit.assignmentId}`) : null;
-          if (raw) draft = JSON.parse(raw);
-        } catch (_) {}
+        const unitAssignments = Object.values(mockAssignments)
+          .filter((a) => a.unitId === rawUnit.id)
+          .map((baseAsg) => {
+            const sub = submissions.find((s) => s.assignmentId === baseAsg.id);
+            let draft = null;
+            try {
+              const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`${STORAGE_KEYS.DRAFTS}${baseAsg.id}`) : null;
+              if (raw) draft = JSON.parse(raw);
+            } catch (_) {}
+            const isPub = Boolean(sub && (sub.status === 'PUBLISHED' || sub.status === 'APPROVED' || sub.evaluationStatus === 'FINALIZED') && sub.evaluationId);
+            return {
+              ...baseAsg,
+              status: isPub ? 'PUBLISHED' : (sub ? (sub.status || 'SUBMITTED') : (draft ? 'IN_PROGRESS' : baseAsg.status)),
+              submissionId: sub?.id || null,
+              evaluationId: sub?.evaluationId || null,
+              hasDraft: Boolean(draft && (draft.figmaUrl || draft.artifactValues)),
+            };
+          });
 
-        const isPublished = Boolean(sub && (sub.status === 'PUBLISHED' || sub.status === 'APPROVED' || sub.evaluationStatus === 'FINALIZED') && sub.evaluationId);
+        const primary = unitAssignments[0] || null;
         const unit = {
           ...rawUnit,
-          status: isPublished ? 'COMPLETED' : rawUnit.status,
-          assignmentStatus: isPublished ? 'PUBLISHED' : (sub ? (sub.status || 'SUBMITTED') : (draft ? 'IN_PROGRESS' : rawUnit.assignmentStatus)),
-          submissionId: sub?.id || null,
-          submissionStatus: sub?.status || null,
-          evaluationId: sub?.evaluationId || null,
-          score: isPublished && sub.score !== null && sub.score !== undefined ? `${sub.score}/${sub.maxScore || 20}` : null
+          assignments: unitAssignments,
+          status: unitAssignments.length > 0 && unitAssignments.every((a) => a.status === 'PUBLISHED')
+            ? 'COMPLETED'
+            : rawUnit.status,
+          assignmentStatus: primary?.status || rawUnit.assignmentStatus,
+          submissionId: primary?.submissionId || null,
+          evaluationId: primary?.evaluationId || null,
         };
 
         const prevUnit = unitIndex > 0 ? course.units[unitIndex - 1] : null;
         const nextUnit = unitIndex < course.units.length - 1 ? course.units[unitIndex + 1] : null;
         const isLastUnit = unitIndex === course.units.length - 1;
-
-        const baseAsg = mockAssignments[unit.assignmentId] || mockAssignments['asg-4'];
-        const associatedAssignment = baseAsg ? {
-          ...baseAsg,
-          status: isPublished ? 'PUBLISHED' : (sub ? (sub.status || 'SUBMITTED') : (draft ? 'IN_PROGRESS' : baseAsg.status)),
-          submissionId: sub?.id || null,
-          evaluationId: sub?.evaluationId || null
-        } : null;
 
         return {
           success: true,
@@ -1026,7 +937,9 @@ export const mockStudentService = {
             courseId: course.id,
             courseTitle: course.title,
             coursePhase: course.phase,
-            associatedAssignment,
+            cohort: course.cohort,
+            assignments: unitAssignments,
+            associatedAssignment: primary,
             previousUnit: prevUnit ? { id: prevUnit.id, unitNumber: prevUnit.unitNumber, title: prevUnit.title } : null,
             nextUnit: nextUnit ? { id: nextUnit.id, unitNumber: nextUnit.unitNumber, title: nextUnit.title } : null,
             isLastUnit
@@ -1034,30 +947,7 @@ export const mockStudentService = {
         };
       }
     }
-    // Fallback to unit-4
-    const course = mockCourses[0];
-    const sub4 = submissions.find((s) => s.assignmentId === 'asg-4');
-    const isPub4 = Boolean(sub4 && (sub4.status === 'PUBLISHED' || sub4.status === 'APPROVED') && sub4.evaluationId);
-    return {
-      success: true,
-      data: {
-        ...course.units[3],
-        status: isPub4 ? 'COMPLETED' : course.units[3].status,
-        assignmentStatus: isPub4 ? 'PUBLISHED' : (sub4 ? (sub4.status || 'SUBMITTED') : course.units[3].assignmentStatus),
-        courseId: course.id,
-        courseTitle: course.title,
-        coursePhase: course.phase,
-        associatedAssignment: {
-          ...mockAssignments['asg-4'],
-          status: isPub4 ? 'PUBLISHED' : (sub4 ? (sub4.status || 'SUBMITTED') : mockAssignments['asg-4'].status),
-          submissionId: sub4?.id || null,
-          evaluationId: sub4?.evaluationId || null
-        },
-        previousUnit: { id: 'unit-3', unitNumber: 3, title: 'UI Fundamentals' },
-        nextUnit: { id: 'unit-5', unitNumber: 5, title: 'AI-Native Design' },
-        isLastUnit: false
-      }
-    };
+    return { success: false, data: null };
   },
 
   getAssignment: async (assignmentId) => {

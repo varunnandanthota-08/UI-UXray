@@ -157,10 +157,10 @@ export const Login = () => {
 
           {/* Role Switcher Tabs */}
           <div className="space-y-1.5">
-            <label className="text-xs font-bold text-brand-text-primary uppercase tracking-wider block">
+            <span id="login-role-label" className="text-xs font-bold text-brand-text-primary uppercase tracking-wider block">
               I am signing in as:
-            </label>
-            <div className="grid grid-cols-2 gap-2 p-1 bg-brand-bg rounded-2xl border border-brand-border">
+            </span>
+            <div role="group" aria-labelledby="login-role-label" className="grid grid-cols-2 gap-2 p-1 bg-brand-bg rounded-2xl border border-brand-border">
               <button
                 type="button"
                 onClick={() => handleRoleChange('student')}
@@ -231,13 +231,16 @@ export const Login = () => {
           <form onSubmit={handleLogin} className="space-y-4">
             {/* Email Field */}
             <div className="space-y-1.5 text-left">
-              <label className="text-xs font-bold text-brand-text-primary uppercase tracking-wider block">
+              <label htmlFor="login-email" className="text-xs font-bold text-brand-text-primary uppercase tracking-wider block">
                 Email Address
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-brand-text-secondary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  id="login-email"
+                  name="email"
                   type="email"
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
@@ -258,13 +261,16 @@ export const Login = () => {
 
             {/* Password Field */}
             <div className="space-y-1.5 text-left">
-              <label className="text-xs font-bold text-brand-text-primary uppercase tracking-wider block">
+              <label htmlFor="login-password" className="text-xs font-bold text-brand-text-primary uppercase tracking-wider block">
                 Password
               </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-brand-text-secondary absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  id="login-password"
+                  name="password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => {
                     setPassword(e.target.value);

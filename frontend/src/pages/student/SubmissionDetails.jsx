@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import studentApi from '../../api/studentApi';
 import SubmissionTimeline from '../../components/student/SubmissionTimeline';
 import Button from '../../components/ui/Button';
 import { CardSkeleton } from '../../components/ui/Skeleton';
+import EmptyState from '../../components/ui/EmptyState';
 import { 
   ArrowLeft, 
   Award, 
-  ExternalLink 
+  ExternalLink,
+  AlertCircle
 } from 'lucide-react';
 import FigmaIcon from '../../components/ui/FigmaIcon';
 
@@ -15,28 +17,60 @@ export const SubmissionDetails = () => {
   const { submissionId } = useParams();
   const [submission, setSubmission] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const requestIdRef = useRef(0);
 
-  useEffect(() => {
-    const fetchSubmission = async () => {
-      try {
-        setLoading(true);
-        const res = await studentApi.getSubmission(submissionId);
-        setSubmission(res.data);
-      } catch (err) {
-        console.error('Error fetching submission details:', err);
-      } finally {
-        setLoading(false);
+  const fetchSubmission = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await studentApi.getSubmission(submissionId);
+      if (reqId === requestIdRef.current) {
+        setSubmission(res?.data || null);
       }
-    };
-
-    fetchSubmission();
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setError(err?.userFriendlyMessage || err?.message || 'Unable to load submission details');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setLoading(false);
+    }
   }, [submissionId]);
 
-  if (loading || !submission) {
+  useEffect(() => {
+    fetchSubmission();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchSubmission]);
+
+  if (loading) {
     return (
       <div className="space-y-6">
         <div className="h-20 bg-white rounded-2xl animate-pulse" />
         <CardSkeleton />
+      </div>
+    );
+  }
+
+  if (error || !submission) {
+    return (
+      <div className="space-y-6 max-w-4xl mx-auto">
+        <div>
+          <Link
+            to="/student/submissions"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to All Submissions</span>
+          </Link>
+        </div>
+        <EmptyState
+          icon={AlertCircle}
+          title="Unable to load submission"
+          description={error || 'Submission record could not be found.'}
+          actionLabel="Retry"
+          onAction={fetchSubmission}
+        />
       </div>
     );
   }
@@ -68,7 +102,7 @@ export const SubmissionDetails = () => {
             </span>
           </div>
 
-          <h1 className="text-xl md:text-2xl font-bold text-brand-text-primary">
+          <h1 className="text-2xl md:text-3xl font-black text-brand-text-primary tracking-tight">
             {submission.assignmentTitle}
           </h1>
 

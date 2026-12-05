@@ -105,12 +105,12 @@ export const AuthProvider = ({ children }) => {
     }
 
     const activeStudent = {
-      id: activeUser?.id || activeUser?._id || 'stu-001',
-      studentId: activeUser?.studentId || activeUser?.id || 'BC-2026-088',
-      name: activeUser?.name || 'Ananya Sharma',
+      id: activeUser?.id || activeUser?._id || '',
+      studentId: activeUser?.studentId || activeUser?.id || '',
+      name: activeUser?.name || '',
       email: activeUser?.email || _email,
-      cohort: 'Cohort 4 • UI/UX Product Design',
-      avatar: activeUser?.avatar || 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80',
+      cohort: activeUser?.cohort || 'Cohort 4 • UI/UX Product Design',
+      avatar: activeUser?.avatar || '',
       role: 'Student'
     };
 

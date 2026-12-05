@@ -1,30 +1,30 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import FilterToolbar from '../../components/ui/FilterToolbar';
+import KpiCard from '../../components/ui/KpiCard';
 import SubmissionReviewModal from '../../components/facilitator/SubmissionReviewModal';
+import StudentAvatar from '../../components/ui/StudentAvatar';
 import { submissionApi } from '../../api/submissionApi';
 import { assignmentApi } from '../../api/assignmentApi';
+import { isDemoSession } from '../../api/facilitatorApi';
+import { CANONICAL_COURSES } from '../../data/curriculum';
 import { 
   getFacilitatorSubmissions, 
-  getFacilitatorAssignments, 
-  mockFacilitatorCourses 
+  getFacilitatorAssignments
 } from '../../data/mockFacilitatorData';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 import { 
-  Search, 
   Calendar, 
   Award, 
-  X, 
-  LayoutGrid,
-  List,
   Layers,
   Inbox,
   CheckCircle2,
   AlertCircle,
   RotateCcw,
-  UserCheck,
-  ChevronDown
+  UserCheck
 } from 'lucide-react';
 
 export const FacilitatorSubmissions = () => {
@@ -40,7 +40,9 @@ export const FacilitatorSubmissions = () => {
   });
   const [isLoading, setIsLoading] = useState(!isDemoSession());
   const [apiError, setApiError] = useState(null);
-  const currentCourse = mockFacilitatorCourses[0];
+  const [successNotice, setSuccessNotice] = useState(null);
+  const currentCourse = CANONICAL_COURSES[0];
+  const requestIdRef = useRef(0);
 
   // Filter & Search states
   const [searchQuery, setSearchQuery] = useState('');
@@ -54,29 +56,30 @@ export const FacilitatorSubmissions = () => {
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
 
   // Sync data via API adapter
-  useEffect(() => {
-    let isMounted = true;
-    const fetchData = async () => {
-      setIsLoading(true);
-      setApiError(null);
-      try {
-        const [subsData, asgsData] = await Promise.all([
-          submissionApi.getSubmissions(),
-          assignmentApi.getAssignments()
-        ]);
-        if (isMounted) {
-          setSubmissions(Array.isArray(subsData) ? subsData : []);
-          setAssignments(Array.isArray(asgsData) ? asgsData : []);
-        }
-      } catch (err) {
-        if (isMounted) setApiError(err.userFriendlyMessage || err.message || 'Failed to sync queue with server');
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
-    };
-    fetchData();
-    return () => { isMounted = false; };
+  const fetchData = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!isDemoSession()) setIsLoading(true);
+    setApiError(null);
+    try {
+      const [subsData, asgsData] = await Promise.all([
+        submissionApi.getSubmissions(),
+        assignmentApi.getAssignments()
+      ]);
+      if (reqId !== requestIdRef.current) return;
+      setSubmissions(Array.isArray(subsData) ? subsData : []);
+      setAssignments(Array.isArray(asgsData) ? asgsData : []);
+    } catch (err) {
+      if (reqId !== requestIdRef.current) return;
+      setApiError(err.userFriendlyMessage || err.message || 'Failed to sync queue with server');
+    } finally {
+      if (reqId === requestIdRef.current) setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchData();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchData]);
 
   // Sync if assignmentId query parameter changes in URL
   useEffect(() => {
@@ -122,9 +125,15 @@ export const FacilitatorSubmissions = () => {
     setIsReviewModalOpen(true);
   };
 
-  const handleSubmissionUpdated = (updatedSub) => {
-    setSubmissions(prev => prev.map(s => s.id === updatedSub.id ? updatedSub : s));
-    setSelectedSubmission(updatedSub);
+  const handleSubmissionUpdated = async (updatedSub, meta = {}) => {
+    const targetId = updatedSub.submissionId || updatedSub.id;
+    setSubmissions(prev => prev.map(s => (s.id === targetId ? { ...s, ...updatedSub, id: s.id } : s)));
+    setSelectedSubmission(prev => (prev && prev.id === targetId ? { ...prev, ...updatedSub, id: prev.id } : updatedSub));
+    if (meta?.finalized) {
+      setSuccessNotice('Evaluation finalized and published to the student portal.');
+      setTimeout(() => setSuccessNotice(null), 5000);
+      await fetchData();
+    }
   };
 
   const handleAssignmentFilterChange = (val) => {
@@ -149,9 +158,9 @@ export const FacilitatorSubmissions = () => {
   const hasActiveFilters = searchQuery !== '' || selectedAssignment !== 'ALL' || selectedStatus !== 'ALL' || filterReEvalOnly;
 
   return (
-    <div className="space-y-6 md:space-y-8">
+    <div className="space-y-4 md:space-y-5">
       {/* Top Page Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-1">
         <div>
           <div className="flex items-center gap-2 mb-1.5">
             <Badge variant="warning" size="sm">
@@ -185,8 +194,19 @@ export const FacilitatorSubmissions = () => {
         )}
       </div>
 
-      {/* API Notice / Error Banner if any */}
-      {apiError && (
+      {/* Success Banner after modal close */}
+      {successNotice && (
+        <div className="flex items-center justify-between gap-3 p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-900 font-semibold animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{successNotice}</span>
+          </div>
+          <button onClick={() => setSuccessNotice(null)} className="text-emerald-700 hover:text-emerald-900 font-bold text-sm px-1.5">×</button>
+        </div>
+      )}
+
+      {/* API Notice / Error Banner if any when data already exists */}
+      {apiError && submissions.length > 0 && (
         <div className="flex items-center justify-between p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
@@ -197,9 +217,9 @@ export const FacilitatorSubmissions = () => {
       )}
 
       {/* Human Evaluator Authority Banner */}
-      <div className="p-4 bg-blue-50/70 rounded-2xl border border-blue-200/80 flex items-start gap-3.5">
-        <UserCheck className="w-5 h-5 text-brand-blue shrink-0 mt-0.5" />
-        <div className="space-y-1 text-xs">
+      <div className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200/80 flex items-start gap-3">
+        <UserCheck className="w-4 h-4 text-brand-blue shrink-0 mt-0.5" />
+        <div className="space-y-0.5 text-xs">
           <h4 className="font-bold text-brand-blue">
             Human Evaluator Decision Authority
           </h4>
@@ -210,161 +230,59 @@ export const FacilitatorSubmissions = () => {
       </div>
 
       {/* Summary Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 md:gap-4">
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Total Submissions
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-text-primary mt-2 block">
-            {totalCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Pending Review
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-warning mt-2 block">
-            {pendingCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            In Review (Drafts)
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-blue mt-2 block">
-            {inReviewCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Evaluated & Published
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-emerald-600 mt-2 block">
-            {evaluatedCount}
-          </span>
-        </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <KpiCard label="Total Submissions" value={totalCount} isLoading={isLoading} />
+        <KpiCard label="Pending Review" value={pendingCount} valueClassName="text-brand-warning" isLoading={isLoading} />
+        <KpiCard label="In Review (Drafts)" value={inReviewCount} valueClassName="text-brand-blue" isLoading={isLoading} />
+        <KpiCard label="Evaluated & Published" value={evaluatedCount} valueClassName="text-emerald-600" isLoading={isLoading} />
       </div>
 
       {/* Filter and Search Toolbar */}
-      <Card className="p-3.5 md:p-4 shadow-soft space-y-3">
-        <div className="flex flex-wrap items-center gap-2.5 w-full">
-          {/* 1. Search Input */}
-          <div className="relative flex-1 min-w-[200px] sm:min-w-[240px] max-w-sm shrink-0">
-            <Search className="w-4 h-4 text-brand-text-secondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search student name, email..."
-              className="w-full h-9 pl-9 pr-8 rounded-xl border border-brand-border bg-[#FBFBFA] text-xs font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue focus:bg-white transition-all shadow-2xs placeholder:text-brand-text-secondary/70"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-brand-text-secondary hover:text-brand-text-primary p-0.5"
-                aria-label="Clear search"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* 2. Assignment Filter */}
-          <div className="relative shrink-0">
-            <select
-              value={selectedAssignment}
-              onChange={(e) => handleAssignmentFilterChange(e.target.value)}
-              aria-label="Filter by Assignment"
-              className="h-9 pl-3 pr-8 rounded-xl border border-brand-border bg-[#FBFBFA] text-xs font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue focus:bg-white transition-all shadow-2xs appearance-none cursor-pointer max-w-[200px] sm:max-w-[220px] truncate"
-            >
-              <option value="ALL">All Assignments</option>
-              {assignments.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.sprint}: {a.title}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-brand-text-secondary absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
-
-          {/* 3. Status Pills */}
-          <div className="flex items-center h-9 bg-[#F4F4F0] p-1 rounded-xl shrink-0 overflow-x-auto">
-            {[
-              { key: 'ALL', label: 'All' },
-              { key: 'PENDING_REVIEW', label: 'Pending' },
-              { key: 'IN_REVIEW', label: 'In Review' },
-              { key: 'EVALUATED', label: 'Evaluated' },
-              { key: 'RETURNED', label: 'Returned' }
-            ].map((tab) => (
-              <button
-                key={tab.key}
-                onClick={() => setSelectedStatus(tab.key)}
-                className={`h-7 px-2.5 md:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center shrink-0 ${
-                  selectedStatus === tab.key
-                    ? 'bg-white text-brand-text-primary shadow-2xs'
-                    : 'text-brand-text-secondary hover:text-brand-text-primary'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {/* 4. Reset Filters button */}
-          {hasActiveFilters && (
-            <button
-              onClick={handleClearFilters}
-              className="h-9 px-2 text-xs font-semibold text-brand-text-secondary hover:text-brand-warning transition-colors flex items-center gap-1 shrink-0"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset</span>
-            </button>
-          )}
-
-          {/* 5. View Mode Toggle */}
-          <div className="flex items-center h-9 bg-[#F4F4F0] p-1 rounded-xl shrink-0 sm:ml-auto">
-            <button
-              onClick={() => setViewMode('TABLE')}
-              className={`h-7 w-8 rounded-lg flex items-center justify-center transition-all ${
-                viewMode === 'TABLE'
-                  ? 'bg-white text-brand-blue shadow-2xs'
-                  : 'text-brand-text-secondary hover:text-brand-text-primary'
-              }`}
-              title="Table View"
-              aria-label="Table View"
-            >
-              <List className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setViewMode('CARDS')}
-              className={`h-7 w-8 rounded-lg flex items-center justify-center transition-all ${
-                viewMode === 'CARDS'
-                  ? 'bg-white text-brand-blue shadow-2xs'
-                  : 'text-brand-text-secondary hover:text-brand-text-primary'
-              }`}
-              title="Grid Cards View"
-              aria-label="Grid Cards View"
-            >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Filter Results Info Line */}
-        <div className="flex items-center justify-between text-[11px] text-brand-text-secondary pt-2 border-t border-brand-border/50">
-          <span>
-            Showing <strong className="text-brand-text-primary font-semibold">{filteredSubmissions.length}</strong> of {totalCount} submissions
-          </span>
-          {selectedAssignment !== 'ALL' && (
-            <span className="text-brand-blue font-medium flex items-center gap-1">
-              <Layers className="w-3 h-3" /> Filtered by Assignment: {assignments.find(a => a.id === selectedAssignment)?.title || selectedAssignment}
-            </span>
-          )}
-        </div>
-      </Card>
+      <FilterToolbar
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Search student name, email..."
+        searchAriaLabel="Search student submissions"
+        selects={[
+          {
+            key: 'assignment',
+            ariaLabel: 'Filter by Assignment',
+            value: selectedAssignment,
+            onChange: handleAssignmentFilterChange,
+            className: 'max-w-[240px]',
+            options: [
+              { value: 'ALL', label: 'All Assignments' },
+              ...assignments.map((a) => ({ value: a.id, label: `${a.sprint}: ${a.title}` })),
+            ],
+          },
+        ]}
+        tabs={[
+          { value: 'ALL', label: 'All', count: totalCount },
+          { value: 'PENDING_REVIEW', label: 'Pending', count: pendingCount },
+          { value: 'IN_REVIEW', label: 'In Review', count: inReviewCount },
+          { value: 'EVALUATED', label: 'Evaluated', count: evaluatedCount },
+          { value: 'RETURNED', label: 'Returned' },
+        ]}
+        activeTab={selectedStatus}
+        onTabChange={setSelectedStatus}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        hasActiveFilters={hasActiveFilters}
+        onResetFilters={handleClearFilters}
+        resultCount={filteredSubmissions.length}
+        totalCount={totalCount}
+        resultLabel="submissions"
+        activeFilterSummary={
+          selectedAssignment !== 'ALL' ? (
+            <>
+              <Layers className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                Assignment: {assignments.find((a) => a.id === selectedAssignment)?.title || selectedAssignment}
+              </span>
+            </>
+          ) : null
+        }
+      />
 
       {/* Main Submissions Content */}
       {isLoading ? (
@@ -424,18 +342,18 @@ export const FacilitatorSubmissions = () => {
         </Card>
       ) : viewMode === 'TABLE' ? (
         /* Table View */
-        <Card className="shadow-soft overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+        <Card className="w-full max-w-full !p-0 shadow-soft overflow-hidden">
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[920px] text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-brand-border bg-[#FCFCFA] text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider">
-                  <th className="py-3.5 px-5">Student</th>
-                  <th className="py-3.5 px-4">Assignment & Unit</th>
-                  <th className="py-3.5 px-4">Submitted</th>
-                  <th className="py-3.5 px-4">Deliverables</th>
-                  <th className="py-3.5 px-4">Evaluation Status</th>
-                  <th className="py-3.5 px-4">Score</th>
-                  <th className="py-3.5 px-5 text-right">Actions</th>
+                  <th className="py-2.5 px-4 min-w-[180px]">Student</th>
+                  <th className="py-2.5 px-3.5 min-w-[220px]">Assignment &amp; Unit</th>
+                  <th className="py-2.5 px-3.5 min-w-[130px]">Submitted</th>
+                  <th className="py-2.5 px-3.5 min-w-[115px]">Deliverables</th>
+                  <th className="py-2.5 px-3.5 min-w-[130px]">Evaluation Status</th>
+                  <th className="py-2.5 px-3.5 min-w-[85px]">Score</th>
+                  <th className="py-2.5 px-4 min-w-[140px] text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-brand-border/60">
@@ -445,28 +363,33 @@ export const FacilitatorSubmissions = () => {
                   const isReturned = sub.evaluationStatus === 'RETURNED';
                   const deliverables = sub.deliverables || [];
                   const missingCount = deliverables.filter(d => !d.isSubmitted).length;
+                  const unitNum = sub.unitNumber || (sub.unitId && String(sub.unitId).match(/\d+/)?.[0]) || '';
+                  const unitCodeLabel = unitNum ? `UNIT ${String(unitNum).padStart(2, '0')}` : 'UNIT';
+                  const fullUnitTitle = sub.unitTitle || 'Curriculum Unit';
 
                   return (
                     <tr 
                       key={sub.id}
-                      className="hover:bg-[#FCFCFA] transition-colors group"
+                      className="hover:bg-[#FCFCFA] transition-colors group align-middle"
                     >
                       {/* Student Profile */}
-                      <td className="py-4 px-5">
-                        <div className="flex items-center gap-3">
-                          <img 
-                            src={sub.studentAvatar} 
-                            alt={sub.studentName}
-                            className="w-8 h-8 rounded-full object-cover border border-brand-border shrink-0"
+                      <td className="py-3 px-4 align-middle">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <StudentAvatar
+                            name={sub.studentName}
+                            src={sub.studentAvatar}
+                            sizeClass="w-8 h-8"
+                            textClass="text-[11px]"
                           />
-                          <div>
+                          <div className="min-w-0 flex-1">
                             <h4 
                               onClick={() => handleOpenReview(sub)}
-                              className="text-xs font-bold text-brand-text-primary group-hover:text-brand-blue cursor-pointer transition-colors"
+                              className="text-xs font-bold text-brand-text-primary group-hover:text-brand-blue cursor-pointer transition-colors truncate"
+                              title={sub.studentName}
                             >
                               {sub.studentName}
                             </h4>
-                            <span className="text-[11px] text-brand-text-secondary block">
+                            <span className="text-[11px] text-brand-text-secondary block truncate" title={sub.studentEmail}>
                               {sub.studentEmail}
                             </span>
                           </div>
@@ -474,29 +397,52 @@ export const FacilitatorSubmissions = () => {
                       </td>
 
                       {/* Assignment & Unit */}
-                      <td className="py-4 px-4 max-w-xs">
-                        <div className="space-y-0.5">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-brand-blue bg-brand-blue-light px-2 py-0.5 rounded-full inline-block">
-                            {sub.unitTitle ? sub.unitTitle.split(':')[0] : 'Unit'}
-                          </span>
-                          <h5 className="text-xs font-semibold text-brand-text-primary truncate block mt-1">
+                      <td className="py-3 px-4 align-middle">
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-brand-blue bg-brand-blue-light px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
+                              {unitCodeLabel}
+                            </span>
+                            <span
+                              className="text-[11px] text-brand-text-secondary truncate font-medium min-w-0"
+                              title={fullUnitTitle}
+                            >
+                              {fullUnitTitle}
+                            </span>
+                          </div>
+                          <h5 className="text-xs font-semibold text-brand-text-primary truncate block" title={sub.assignmentTitle}>
                             {sub.assignmentTitle}
                           </h5>
                         </div>
                       </td>
 
                       {/* Submitted Date */}
-                      <td className="py-4 px-4 whitespace-nowrap text-brand-text-secondary">
-                        <div className="flex items-center gap-1.5">
-                          <Calendar className="w-3.5 h-3.5 text-amber-500" />
-                          <span className="font-medium text-brand-text-primary">
-                            {sub.submittedAtFormatted}
-                          </span>
-                        </div>
+                      <td className="py-3 px-3.5 text-brand-text-secondary align-middle">
+                        {(() => {
+                          const raw = sub.submittedAtFormatted || '';
+                          const parts = raw.split(',');
+                          const datePart = parts.slice(0, 2).join(',').trim() || raw || 'Recently';
+                          const timePart = parts.slice(2).join(',').trim();
+                          return (
+                            <div className="flex items-start gap-1.5 leading-tight">
+                              <Calendar className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <span className="font-medium text-brand-text-primary block whitespace-nowrap">
+                                  {datePart}
+                                </span>
+                                {timePart && (
+                                  <span className="text-[10px] text-brand-text-secondary block whitespace-nowrap">
+                                    {timePart}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Deliverables Status */}
-                      <td className="py-4 px-4 whitespace-nowrap">
+                      <td className="py-3 px-3.5 whitespace-nowrap align-middle">
                         <div className="space-y-1">
                           <span className="text-[11px] font-semibold text-brand-text-primary block">
                             {deliverables.length - missingCount}/{deliverables.length} Items
@@ -514,7 +460,7 @@ export const FacilitatorSubmissions = () => {
                       </td>
 
                       {/* Evaluation Status */}
-                      <td className="py-4 px-4 whitespace-nowrap">
+                      <td className="py-3 px-3.5 whitespace-nowrap align-middle">
                         <div className="space-y-1">
                           <Badge
                             variant={
@@ -525,7 +471,7 @@ export const FacilitatorSubmissions = () => {
                             size="sm"
                             dot={isEvaluated || isInReview}
                           >
-                            {sub.evaluationStatus.replace('_', ' ')}
+                            {(sub.evaluationStatus || 'PENDING_REVIEW').replace('_', ' ')}
                           </Badge>
 
                           {sub.hasReEvaluationRequest && (
@@ -537,15 +483,15 @@ export const FacilitatorSubmissions = () => {
                       </td>
 
                       {/* Score */}
-                      <td className="py-4 px-4 whitespace-nowrap">
+                      <td className="py-3 px-3.5 whitespace-nowrap align-middle">
                         {isEvaluated && sub.score !== null ? (
-                          <div className="flex items-center gap-1.5 font-bold text-brand-blue">
-                            <Award className="w-4 h-4" />
-                            <span>{sub.score} / {sub.maxScore || 20} pts</span>
+                          <div className="flex items-center gap-1 font-bold text-brand-blue">
+                            <Award className="w-3.5 h-3.5 shrink-0" />
+                            <span>{sub.score}/{sub.maxScore || 20}</span>
                           </div>
                         ) : isInReview && sub.evaluation?.totalScore > 0 ? (
                           <span className="text-[11px] font-bold text-amber-600">
-                            Draft: {sub.evaluation.totalScore} pts
+                            Draft: {sub.evaluation.totalScore}
                           </span>
                         ) : (
                           <span className="text-[11px] text-brand-text-secondary font-medium">
@@ -555,12 +501,12 @@ export const FacilitatorSubmissions = () => {
                       </td>
 
                       {/* Actions */}
-                      <td className="py-4 px-5 text-right whitespace-nowrap">
+                      <td className="py-3 px-4 text-right whitespace-nowrap align-middle">
                         <Button
                           variant={isEvaluated ? 'outline' : 'primary'}
                           size="sm"
                           onClick={() => handleOpenReview(sub)}
-                          className="font-bold text-xs"
+                          className="font-bold text-xs whitespace-nowrap"
                         >
                           {isEvaluated ? 'Inspect Result' : isInReview ? 'Resume Review' : 'Review & Grade'}
                         </Button>
@@ -585,16 +531,23 @@ export const FacilitatorSubmissions = () => {
             return (
               <Card 
                 key={sub.id}
-                className="p-5 shadow-soft flex flex-col justify-between space-y-4 hover:border-brand-border-strong transition-all"
+                hover
+                className={`p-5 shadow-soft flex flex-col justify-between space-y-4 ${CLICKABLE_CARD_CLASSES}`}
+                {...getInteractiveCardProps({
+                  onActivate: () => handleOpenReview(sub),
+                  label: `Review submission by ${sub.studentName}`,
+                  role: 'button',
+                })}
               >
                 <div className="space-y-3">
                   {/* Card Header */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <img 
-                        src={sub.studentAvatar} 
-                        alt={sub.studentName}
-                        className="w-9 h-9 rounded-full object-cover border border-brand-border"
+                      <StudentAvatar
+                        name={sub.studentName}
+                        src={sub.studentAvatar}
+                        sizeClass="w-9 h-9"
+                        textClass="text-xs"
                       />
                       <div>
                         <h4 
@@ -617,7 +570,7 @@ export const FacilitatorSubmissions = () => {
                       }
                       size="sm"
                     >
-                      {sub.evaluationStatus.replace('_', ' ')}
+                      {(sub.evaluationStatus || 'PENDING_REVIEW').replace('_', ' ')}
                     </Badge>
                   </div>
 
@@ -664,7 +617,7 @@ export const FacilitatorSubmissions = () => {
                       </span>
                     ) : (
                       <span className="text-[11px] text-brand-text-secondary">
-                        {sub.submittedAtFormatted.split(',')[0]}
+                        {(sub.submittedAtFormatted || 'Recently').split(',')[0]}
                       </span>
                     )}
                   </div>

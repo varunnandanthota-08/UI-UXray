@@ -1,88 +1,139 @@
-import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { Check, ArrowRight, Award } from 'lucide-react';
 import Badge from '../ui/Badge';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
 import studentApi, { resolveAssignmentAction } from '../../api/studentApi';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 
 export const UnitCard = ({ unit, submissions: passedSubmissions }) => {
+  const navigate = useNavigate();
   const [submissions, setSubmissions] = useState(passedSubmissions || []);
-  const [draft, setDraft] = useState(null);
+  const [draftsMap, setDraftsMap] = useState({});
+
+  const unitAssignments = useMemo(() => {
+    if (Array.isArray(unit?.assignments)) return unit.assignments;
+    if (unit?.assignmentId) {
+      return [
+        {
+          id: unit.assignmentId,
+          title: unit.assignmentTitle,
+          maxScore: unit.marks,
+          dueDateFormatted: unit.deadline,
+          dueDate: unit.deadline,
+          hasDraft: unit.hasDraft,
+        },
+      ];
+    }
+    return [];
+  }, [unit]);
 
   useEffect(() => {
-    if (passedSubmissions && passedSubmissions.length > 0) {
+    if (Array.isArray(passedSubmissions)) {
       setSubmissions(passedSubmissions);
-    } else if (unit?.assignmentId) {
+    } else if (unitAssignments.length > 0) {
       studentApi.getStudentSubmissions().then((res) => {
         setSubmissions(res.data || []);
       }).catch(() => {});
     }
-  }, [passedSubmissions, unit?.assignmentId]);
+  }, [passedSubmissions, unitAssignments.length]);
 
   useEffect(() => {
-    if (unit?.assignmentId) {
-      studentApi.getDraft(unit.assignmentId).then((res) => {
-        setDraft(res?.data || null);
-      }).catch(() => {});
-    }
-  }, [unit?.assignmentId]);
+    if (unitAssignments.length === 0) return;
+    let isMounted = true;
+    Promise.all(
+      unitAssignments.map((asg) =>
+        studentApi.getDraft(asg.id).then((res) => [asg.id, res?.data || null]).catch(() => [asg.id, null])
+      )
+    ).then((entries) => {
+      if (isMounted) {
+        setDraftsMap(Object.fromEntries(entries));
+      }
+    });
+    return () => { isMounted = false; };
+  }, [unitAssignments]);
 
-  const action = resolveAssignmentAction({
-    assignmentId: unit.assignmentId,
-    submissions,
-    draft,
-    hasDraft: unit.hasDraft
-  });
+  const assignmentActions = unitAssignments.map((asg) => ({
+    assignment: asg,
+    action: resolveAssignmentAction({
+      assignmentId: asg.id,
+      submissions,
+      draft: draftsMap[asg.id],
+      hasDraft: asg.hasDraft,
+    }),
+  }));
 
-  const isCompleted = unit.status === 'COMPLETED' || action.isEvaluated;
-  const isCurrent = (unit.status === 'CURRENT' || unit.status === 'IN_PROGRESS' || action.isSubmitted || action.hasDraft) && !action.isEvaluated;
+  const primaryAction = assignmentActions[0]?.action || {
+    isEvaluated: false,
+    isSubmitted: false,
+    hasDraft: false,
+    badgeLabel: 'NOT STARTED',
+    badgeVariant: 'neutral',
+  };
+
+  const isCompleted =
+    (assignmentActions.length > 0 && assignmentActions.every((item) => item.action.isEvaluated)) ||
+    unit.status === 'COMPLETED';
+  const isCurrent =
+    !isCompleted &&
+    (unit.status === 'CURRENT' ||
+      unit.status === 'IN_PROGRESS' ||
+      assignmentActions.some((item) => item.action.isSubmitted || item.action.hasDraft || item.assignment));
 
   const getStatusBadge = () => {
-    if (action.isEvaluated) {
-      return (
-        <Badge variant="success" size="sm" dot>
-          ✓ Completed
-        </Badge>
-      );
-    }
-    if (action.isSubmitted) {
-      return (
-        <Badge variant={action.badgeVariant} size="sm" dot>
-          ● {action.badgeLabel}
-        </Badge>
-      );
-    }
-    if (action.hasDraft) {
-      return (
-        <Badge variant="yellow" size="sm" dot>
-          ● In Progress
-        </Badge>
-      );
-    }
     if (isCompleted) {
       return (
         <Badge variant="success" size="sm" dot>
-          ✓ Completed
+          Completed
+        </Badge>
+      );
+    }
+    if (assignmentActions.some((item) => item.action.isSubmitted)) {
+      const submittedItem = assignmentActions.find((item) => item.action.isSubmitted);
+      return (
+        <Badge variant={submittedItem.action.badgeVariant} size="sm" dot>
+          {submittedItem.action.badgeLabel}
+        </Badge>
+      );
+    }
+    if (assignmentActions.some((item) => item.action.hasDraft)) {
+      return (
+        <Badge variant="yellow" size="sm" dot>
+          In Progress
         </Badge>
       );
     }
     if (isCurrent) {
       return (
         <Badge variant="yellow" size="sm" dot>
-          ● Current
+          Current
+        </Badge>
+      );
+    }
+    if (primaryAction.isEvaluated) {
+      return (
+        <Badge variant="success" size="sm" dot>
+          Completed
         </Badge>
       );
     }
     return (
-      <Badge variant="neutral" size="sm">
-        ○ Not Started
+      <Badge variant="neutral" size="sm" dot>
+        Not Started
       </Badge>
     );
   };
 
   return (
-    <Card hover className="relative overflow-hidden group space-y-4">
+    <Card
+      hover
+      className={`relative overflow-hidden group space-y-4 ${CLICKABLE_CARD_CLASSES}`}
+      {...getInteractiveCardProps({
+        onActivate: () => navigate(`/student/units/${unit.id}`),
+        label: `Open Unit 0${unit.unitNumber}: ${unit.title}`,
+      })}
+    >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="flex items-start gap-3.5">
           {/* Status Icon */}
@@ -110,6 +161,11 @@ export const UnitCard = ({ unit, submissions: passedSubmissions }) => {
                 Unit 0{unit.unitNumber}
               </span>
               {getStatusBadge()}
+              {assignmentActions.length > 0 && (
+                <span className="text-[10px] font-semibold text-brand-text-secondary bg-[#F4F4F0] px-2 py-0.5 rounded-full">
+                  {assignmentActions.length} Assignment{assignmentActions.length === 1 ? '' : 's'}
+                </span>
+              )}
             </div>
 
             <h4 className="text-base font-bold text-brand-text-primary group-hover:text-brand-blue transition-colors">
@@ -138,60 +194,87 @@ export const UnitCard = ({ unit, submissions: passedSubmissions }) => {
         </Link>
       </div>
 
-      {/* Associated Assignment Banner */}
-      {unit.assignmentTitle && (
-        <div className="p-4 bg-[#F9FAF9] rounded-2xl border border-brand-border/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <Award className="w-4 h-4 text-brand-blue shrink-0" />
-              <span className="font-bold text-brand-text-primary">
-                {unit.assignmentTitle}
-              </span>
-            </div>
+      {/* Associated Assignments List (supports multiple assignments per unit) */}
+      {assignmentActions.length > 0 ? (
+        <div className="space-y-2.5">
+          {assignmentActions.map(({ assignment: asg, action }) => (
+            <div
+              key={asg.id}
+              className={`p-4 bg-[#F9FAF9] rounded-2xl border border-brand-border/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs hover:bg-white hover:border-[#D5D5CE] transition-all ${CLICKABLE_CARD_CLASSES}`}
+              {...getInteractiveCardProps({
+                onActivate: () => navigate(`/student/assignments/${asg.id}`),
+                label: `Open assignment ${asg.title}`,
+              })}
+            >
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Award className="w-4 h-4 text-brand-blue shrink-0" />
+                  <Link
+                    to={`/student/assignments/${asg.id}`}
+                    className="font-bold text-brand-text-primary hover:text-brand-blue transition-colors truncate"
+                  >
+                    {asg.title}
+                  </Link>
+                  <Badge variant={action.badgeVariant} size="sm" dot={action.badgeVariant !== 'neutral'}>
+                    {action.badgeLabel}
+                  </Badge>
+                </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-brand-text-secondary text-[11px]">
-              {unit.marks && <span>Max Marks: <strong>{unit.marks}</strong></span>}
-              {unit.deadline && (
-                <>
-                  <span>•</span>
-                  <span>Due: <strong>{unit.deadline}</strong></span>
-                </>
-              )}
-              {action.isEvaluated && action.submission?.score !== null && action.submission?.score !== undefined ? (
-                <>
-                  <span>•</span>
-                  <span className="text-brand-blue font-bold">
-                    Evaluated: {action.submission.score} / {action.submission.maxScore || 20}
-                  </span>
-                </>
-              ) : action.isSubmitted ? (
-                <>
-                  <span>•</span>
-                  <span className="text-brand-text-secondary font-medium">
-                    Status: <strong className="text-brand-text-primary">{action.badgeLabel}</strong>
-                  </span>
-                </>
-              ) : unit.score && isCompleted ? (
-                <>
-                  <span>•</span>
-                  <span className="text-brand-blue font-bold">Evaluated: {unit.score}</span>
-                </>
-              ) : null}
-            </div>
-          </div>
+                <div className="flex flex-wrap items-center gap-3 text-brand-text-secondary text-[11px]">
+                  {(asg.maxScore || asg.maxMarks || asg.totalMarks) && (
+                    <span>
+                      Max Marks: <strong>{asg.maxScore || asg.maxMarks || asg.totalMarks}</strong>
+                    </span>
+                  )}
+                  {(asg.dueDateFormatted || asg.dueDate || asg.deadline) && (
+                    <>
+                      <span>•</span>
+                      <span>
+                        Due: <strong>{asg.dueDateFormatted || asg.dueDate || asg.deadline}</strong>
+                      </span>
+                    </>
+                  )}
+                  {action.isEvaluated && action.submission?.score !== null && action.submission?.score !== undefined ? (
+                    <>
+                      <span>•</span>
+                      <span className="text-brand-blue font-bold">
+                        Evaluated: {action.submission.score} / {action.submission.maxScore || asg.maxScore || 20}
+                      </span>
+                    </>
+                  ) : action.isSubmitted ? (
+                    <>
+                      <span>•</span>
+                      <span className="text-brand-text-secondary font-medium">
+                        Status: <strong className="text-brand-text-primary">{action.badgeLabel}</strong>
+                      </span>
+                    </>
+                  ) : null}
+                </div>
+              </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
-            <Link to={action.link}>
-              <Button
-                variant="primary"
-                size="sm"
-                icon={action.isEvaluated ? Award : ArrowRight}
-                iconPosition="right"
-              >
-                {action.label}
-              </Button>
-            </Link>
-          </div>
+              <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+                <Link to={`/student/assignments/${asg.id}`}>
+                  <Button variant="outline" size="sm">
+                    Specs
+                  </Button>
+                </Link>
+                <Link to={action.link}>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={action.isEvaluated ? Award : ArrowRight}
+                    iconPosition="right"
+                  >
+                    {action.label}
+                  </Button>
+                </Link>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="p-3.5 bg-[#FBFBFA] rounded-2xl border border-dashed border-brand-border text-[11px] text-brand-text-secondary">
+          No published assignments in this unit yet.
         </div>
       )}
     </Card>

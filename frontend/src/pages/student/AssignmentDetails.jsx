@@ -75,7 +75,7 @@ export const AssignmentDetails = () => {
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>← Back to Courses</span>
+            <span>Back to Courses</span>
           </Link>
         </div>
         <EmptyState
@@ -128,7 +128,7 @@ export const AssignmentDetails = () => {
     : [];
 
   return (
-    <div className="space-y-8 max-w-4xl mx-auto">
+    <div className="space-y-5 max-w-4xl mx-auto">
       {/* Back button */}
       <div>
         <Link
@@ -136,7 +136,7 @@ export const AssignmentDetails = () => {
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>← Back to Unit</span>
+          <span>Back to Unit</span>
         </Link>
       </div>
 
@@ -149,7 +149,7 @@ export const AssignmentDetails = () => {
                 Phase: {assignment.phase || 'Studio Sprint'}
               </span>
               <span className="text-xs text-brand-text-secondary">
-                {assignment.courseTitle || 'UI/UX Product Design'} • Unit 0{assignment.assignmentNumber || 4}
+                {assignment.courseTitle || 'UI/UX Product Design'} • Unit 0{assignment.unitNumber || assignment.assignmentNumber || 4}
               </span>
             </div>
 
@@ -176,7 +176,7 @@ export const AssignmentDetails = () => {
               <Calendar className="w-4 h-4 text-brand-warning" />
               <span>Deadline: <strong className="text-brand-text-primary">{assignment.dueDateFormatted || assignment.dueDate || assignment.deadline || 'Upcoming'}</strong></span>
             </div>
-            <span>•</span>
+            <span className="hidden sm:inline">•</span>
             <div className="flex items-center gap-1.5">
               <Clock className="w-4 h-4 text-brand-text-secondary" />
               <span>Status: <strong className="text-brand-text-primary">{displayStatus}</strong></span>
@@ -283,8 +283,8 @@ export const AssignmentDetails = () => {
         {/* Right: Requirements */}
         <div className="md:col-span-6 space-y-6">
           <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-7 shadow-soft space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-brand-text-primary uppercase tracking-wider">
                   Requirements
                 </h3>
@@ -292,7 +292,7 @@ export const AssignmentDetails = () => {
                   Studio deliverable criteria
                 </p>
               </div>
-              <span className="text-xs font-bold text-brand-blue">
+              <span className="text-xs font-bold text-brand-blue whitespace-nowrap shrink-0">
                 {requirements.length} Items
               </span>
             </div>
@@ -307,42 +307,45 @@ export const AssignmentDetails = () => {
                       : 'bg-[#FFFDF7] border-brand-border hover:border-[#D5D5CE]'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-3 mb-1.5">
-                    <h4 className="text-xs font-bold text-brand-text-primary">
-                      {req.title}
-                    </h4>
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-4">
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <h4 className="text-xs font-bold text-brand-text-primary leading-snug">
+                        {req.title}
+                      </h4>
+                      <p className="text-[11px] text-brand-text-secondary leading-relaxed">
+                        {req.description}
+                      </p>
+                    </div>
 
-                    <span
-                      className={`text-xs font-semibold shrink-0 flex items-center gap-1 ${
-                        req.completed ? 'text-brand-success' : 'text-brand-text-secondary'
-                      }`}
-                    >
-                      {req.completed ? (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>✓ Complete</span>
-                        </>
-                      ) : (
-                        <>
-                          <Circle className="w-3.5 h-3.5 text-brand-text-secondary" />
-                          <span>○ Incomplete</span>
-                        </>
-                      )}
-                    </span>
+                    <div className="sm:w-28 sm:shrink-0 flex sm:justify-end items-center pt-0.5">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
+                          req.completed ? 'text-brand-success' : 'text-brand-text-secondary'
+                        }`}
+                      >
+                        {req.completed ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Complete</span>
+                          </>
+                        ) : (
+                          <>
+                            <Circle className="w-3.5 h-3.5 text-brand-text-secondary shrink-0" />
+                            <span>Incomplete</span>
+                          </>
+                        )}
+                      </span>
+                    </div>
                   </div>
-
-                  <p className="text-[11px] text-brand-text-secondary mt-1 leading-relaxed">
-                    {req.description}
-                  </p>
                 </div>
               ))}
             </div>
 
             {/* Next Step Banner */}
             <div className="pt-2">
-              <Link to={ctaLink}>
-                <Button variant="primary" size="md" className="w-full" icon={ctaIcon} iconPosition="right">
-                  {ctaLabel} →
+              <Link to={ctaLink} className="block w-full">
+                <Button variant="primary" size="md" className="w-full justify-center" icon={ctaIcon} iconPosition="right">
+                  {ctaLabel}
                 </Button>
               </Link>
             </div>

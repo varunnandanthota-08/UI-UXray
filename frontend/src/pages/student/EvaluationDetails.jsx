@@ -156,7 +156,7 @@ export const EvaluationDetails = () => {
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>← Back to Submissions</span>
+            <span>Back to Submissions</span>
           </Link>
         </div>
         <EmptyState
@@ -174,7 +174,7 @@ export const EvaluationDetails = () => {
   const isReEvalPending = reEvaluation && ['REQUESTED', 'UNDER_REVIEW', 'pending', 'under_review'].includes(reEvaluation.status);
 
   return (
-    <div className="space-y-8 max-w-4xl mx-auto">
+    <div className="space-y-5 max-w-4xl mx-auto">
       {/* Top Navigation & Action */}
       <div className="flex items-center justify-between">
         <Link
@@ -233,7 +233,7 @@ export const EvaluationDetails = () => {
               </Badge>
             </div>
 
-            <h1 id="assessment-summary-heading" className="text-xl md:text-2xl font-black text-brand-text-primary">
+            <h1 id="assessment-summary-heading" className="text-2xl md:text-3xl font-black text-brand-text-primary tracking-tight">
               {evaluation.assignmentTitle || 'Recreated a Real Screen in Figma'}
             </h1>
 

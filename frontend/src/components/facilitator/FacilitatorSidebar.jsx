@@ -1,5 +1,9 @@
-import React from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { NavLink } from 'react-router-dom';
+import { submissionApi } from '../../api/submissionApi';
+import { assignmentApi } from '../../api/assignmentApi';
+import { isDemoSession } from '../../api/facilitatorApi';
+import { getFacilitatorSubmissions, getFacilitatorAssignments } from '../../data/mockFacilitatorData';
 import { 
   LayoutDashboard, 
   FileText, 
@@ -14,6 +18,60 @@ import {
 } from 'lucide-react';
 
 export const FacilitatorSidebar = () => {
+  const [pendingCount, setPendingCount] = useState(() => {
+    if (!isDemoSession()) return null;
+    return getFacilitatorSubmissions().filter(
+      (s) => s.evaluationStatus === 'PENDING_REVIEW' || s.evaluationStatus === 'IN_REVIEW'
+    ).length;
+  });
+  const [totalSubmissionsCount, setTotalSubmissionsCount] = useState(() => (
+    isDemoSession() ? getFacilitatorSubmissions().length : null
+  ));
+  const [featuredAssignment, setFeaturedAssignment] = useState(() => {
+    if (!isDemoSession()) return null;
+    const asgs = getFacilitatorAssignments();
+    return asgs.find((a) => a.status === 'PUBLISHED' || a.status === 'ACTIVE') || asgs[0] || null;
+  });
+  const [isQueueLoading, setIsQueueLoading] = useState(!isDemoSession());
+  const requestIdRef = useRef(0);
+
+  const loadSidebarQueue = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!isDemoSession()) setIsQueueLoading(true);
+    try {
+      const [subs, asgs] = await Promise.all([
+        submissionApi.getSubmissions(),
+        assignmentApi.getAssignments()
+      ]);
+      if (reqId !== requestIdRef.current) return;
+      const subsList = Array.isArray(subs) ? subs : [];
+      const asgsList = Array.isArray(asgs) ? asgs : [];
+      const pending = subsList.filter(
+        (s) => s.evaluationStatus === 'PENDING_REVIEW' || s.evaluationStatus === 'IN_REVIEW'
+      ).length;
+      setPendingCount(pending);
+      setTotalSubmissionsCount(subsList.length);
+      const activeAsg = asgsList.find((a) => a.status === 'PUBLISHED' || a.status === 'ACTIVE') || asgsList[0] || null;
+      setFeaturedAssignment(activeAsg);
+    } catch {
+      if (reqId !== requestIdRef.current) return;
+      setPendingCount((prev) => (prev === null ? 0 : prev));
+      setTotalSubmissionsCount((prev) => (prev === null ? 0 : prev));
+    } finally {
+      if (reqId === requestIdRef.current) setIsQueueLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSidebarQueue();
+    const handleRefresh = () => loadSidebarQueue();
+    window.addEventListener('barabari_facilitator_data_changed', handleRefresh);
+    return () => {
+      requestIdRef.current += 1;
+      window.removeEventListener('barabari_facilitator_data_changed', handleRefresh);
+    };
+  }, [loadSidebarQueue]);
+
   const navItems = [
     { label: 'Dashboard', path: '/facilitator/dashboard', icon: LayoutDashboard },
     { label: 'Assignments', path: '/facilitator/assignments', icon: FileText },
@@ -62,15 +120,26 @@ export const FacilitatorSidebar = () => {
               REVIEW QUEUE
             </span>
             <span className="text-[11px] font-black text-[#946F00] bg-brand-yellow-light px-2 py-0.5 rounded-full">
-              8 Pending
+              {isQueueLoading || pendingCount === null ? '...' : `${pendingCount} Pending`}
             </span>
           </div>
-          <h4 className="text-xs font-bold text-brand-text-primary leading-snug">
-            Sprint 04: Clickable Prototype
-          </h4>
-          <p className="text-[11px] text-brand-text-secondary mt-1">
-            Cutoff in 2 days • 18 submissions received
-          </p>
+          {isQueueLoading ? (
+            <div className="space-y-2 py-1 animate-pulse">
+              <div className="h-3.5 bg-[#EFEFEA] rounded w-3/4" />
+              <div className="h-3 bg-[#F4F4F0] rounded w-1/2" />
+            </div>
+          ) : (
+            <>
+              <h4 className="text-xs font-bold text-brand-text-primary leading-snug">
+                {featuredAssignment ? `${featuredAssignment.sprint ? `${featuredAssignment.sprint}: ` : ''}${featuredAssignment.title}` : 'Cohort Review Queue'}
+              </h4>
+              <p className="text-[11px] text-brand-text-secondary mt-1">
+                {totalSubmissionsCount > 0
+                  ? `${totalSubmissionsCount} submission${totalSubmissionsCount === 1 ? '' : 's'} in queue`
+                  : 'No submissions in queue yet'}
+              </p>
+            </>
+          )}
           <NavLink
             to="/facilitator/submissions"
             className="mt-3.5 w-full flex items-center justify-center gap-1.5 text-xs font-semibold py-2 px-3 bg-brand-yellow text-brand-text-primary hover:bg-brand-yellow-hover rounded-xl shadow-sm transition-all"

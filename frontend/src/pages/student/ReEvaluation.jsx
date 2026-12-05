@@ -157,7 +157,7 @@ export const ReEvaluation = () => {
             <span className="text-[11px] font-bold text-brand-blue uppercase tracking-wider bg-brand-blue-light px-2.5 py-1 rounded-full">
               Re-evaluation Request
             </span>
-            <h1 className="text-xl md:text-2xl font-black text-brand-text-primary mt-1.5">
+            <h1 className="text-2xl md:text-3xl font-black text-brand-text-primary tracking-tight mt-1.5">
               {evaluation.assignmentTitle}
             </h1>
           </div>

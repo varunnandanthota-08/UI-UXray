@@ -1,10 +1,12 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import FigmaIcon from '../../components/ui/FigmaIcon';
 import { evaluationApi } from '../../api/evaluationApi';
+import { rubricApi } from '../../api/rubricApi';
+import { isDemoSession } from '../../api/facilitatorApi';
 import { 
   getEvaluationById, 
   getFacilitatorRubrics 
@@ -28,36 +30,54 @@ import {
 export const FacilitatorReEvaluation = () => {
   const { submissionId } = useParams();
   const navigate = useNavigate();
+  const isDemo = isDemoSession();
 
-  // Load evaluation
-  const [evaluation, setEvaluation] = useState(() => getEvaluationById(submissionId));
+  // Load evaluation & rubrics (never mock-seed in real mode)
+  const [evaluation, setEvaluation] = useState(() => (isDemo ? getEvaluationById(submissionId) : null));
+  const [allRubrics, setAllRubrics] = useState(() => (isDemo ? getFacilitatorRubrics() : []));
+  const [isLoading, setIsLoading] = useState(!isDemo);
+  const [loadError, setLoadError] = useState(null);
   const [copiedUrl, setCopiedUrl] = useState(null);
+  const requestIdRef = useRef(0);
 
-  useEffect(() => {
-    let isMounted = true;
-    const fetchRecord = async () => {
-      try {
-        const record = await evaluationApi.getEvaluation(submissionId);
-        if (isMounted && record) {
-          setEvaluation(record);
-        }
-      } catch {
-        // Safe fallback retained
+  const fetchRecord = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!isDemoSession()) setIsLoading(true);
+    setLoadError(null);
+    try {
+      const [record, rubs] = await Promise.all([
+        evaluationApi.getEvaluation(submissionId),
+        rubricApi.getRubrics()
+      ]);
+      if (reqId === requestIdRef.current) {
+        setEvaluation(record || null);
+        setAllRubrics(Array.isArray(rubs) ? rubs : []);
       }
-    };
-    fetchRecord();
-    return () => { isMounted = false; };
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setLoadError(err.userFriendlyMessage || err.message || 'Failed to load evaluation record');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setIsLoading(false);
+    }
   }, [submissionId]);
 
-  // Re-evaluation Form state
-  const originalVersion = evaluation?.versions?.[0] || {
-    score: evaluation?.score || 0,
-    criterionScores: evaluation?.currentEvaluation?.criterionScores || {},
-    criterionFeedback: evaluation?.currentEvaluation?.criterionFeedback || {},
-    strengths: evaluation?.currentEvaluation?.strengths || '',
-    growthAreas: evaluation?.currentEvaluation?.growthAreas || '',
-    generalFeedback: evaluation?.currentEvaluation?.generalFeedback || ''
-  };
+  useEffect(() => {
+    fetchRecord();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchRecord]);
+
+  // Re-evaluation Form state (memoized so criteria useMemo dependency stays stable)
+  const originalVersion = useMemo(() => {
+    return evaluation?.versions?.[0] || {
+      score: evaluation?.score || 0,
+      criterionScores: evaluation?.currentEvaluation?.criterionScores || evaluation?.criterionScores || {},
+      criterionFeedback: evaluation?.currentEvaluation?.criterionFeedback || evaluation?.criterionFeedback || {},
+      strengths: evaluation?.currentEvaluation?.strengths || evaluation?.strengths || '',
+      growthAreas: evaluation?.currentEvaluation?.growthAreas || evaluation?.growthAreas || '',
+      generalFeedback: evaluation?.currentEvaluation?.generalFeedback || evaluation?.generalFeedback || ''
+    };
+  }, [evaluation]);
 
   const [revisedScores, setRevisedScores] = useState(() => ({ ...(originalVersion.criterionScores || {}) }));
   const [revisedCriterionFeedback, setRevisedCriterionFeedback] = useState(() => ({ ...(originalVersion.criterionFeedback || {}) }));
@@ -68,19 +88,53 @@ export const FacilitatorReEvaluation = () => {
     evaluation?.reEvaluation?.resolutionNotes || ''
   );
 
+  useEffect(() => {
+    if (!evaluation) return;
+    const orig = evaluation.versions?.[0] || {
+      criterionScores: evaluation.currentEvaluation?.criterionScores || evaluation.criterionScores || {},
+      criterionFeedback: evaluation.currentEvaluation?.criterionFeedback || evaluation.criterionFeedback || {},
+      strengths: evaluation.currentEvaluation?.strengths || evaluation.strengths || '',
+      growthAreas: evaluation.currentEvaluation?.growthAreas || evaluation.growthAreas || '',
+      generalFeedback: evaluation.currentEvaluation?.generalFeedback || evaluation.generalFeedback || ''
+    };
+    setRevisedScores({ ...(orig.criterionScores || {}) });
+    setRevisedCriterionFeedback({ ...(orig.criterionFeedback || {}) });
+    setRevisedStrengths(orig.strengths || '');
+    setRevisedGrowthAreas(orig.growthAreas || '');
+    setRevisedGeneralFeedback(orig.generalFeedback || '');
+    setReEvaluationResolutionNotes(evaluation.reEvaluation?.resolutionNotes || '');
+  }, [evaluation]);
+
   // Dialogs
   const [showDeclinePrompt, setShowDeclinePrompt] = useState(false);
   const [declineReason, setDeclineReason] = useState('');
   const [showConfirmFinalize, setShowConfirmFinalize] = useState(false);
   const [alertBanner, setAlertBanner] = useState(null);
+  const [isRunningAi, setIsRunningAi] = useState(false);
 
-  // Rubric
-  const allRubrics = useMemo(() => getFacilitatorRubrics(), []);
   const linkedRubric = useMemo(() => {
-    if (!evaluation) return allRubrics[0] || null;
-    return allRubrics.find(r => r.assignmentId === evaluation.assignmentId) || allRubrics[0] || null;
+    if (!evaluation) return null;
+    return allRubrics.find((r) => (evaluation.rubricId && r.id === evaluation.rubricId) || r.assignmentId === evaluation.assignmentId) || null;
   }, [allRubrics, evaluation]);
-  const criteria = linkedRubric?.criteria || [];
+
+  // Prefer original finalized rubric snapshot (versions[0] or evaluation.criteriaBreakdown) before current rubric
+  const criteria = useMemo(() => {
+    const snapshot =
+      (Array.isArray(originalVersion?.criteriaBreakdown) && originalVersion.criteriaBreakdown.length > 0
+        ? originalVersion.criteriaBreakdown
+        : null) ||
+      (Array.isArray(evaluation?.criteriaBreakdown) && evaluation.criteriaBreakdown.length > 0
+        ? evaluation.criteriaBreakdown
+        : null) ||
+      linkedRubric?.criteria ||
+      [];
+    return snapshot.map((c, idx) => ({
+      ...c,
+      id: c.id || c._id || `crit-${idx + 1}`,
+      name: c.name || c.title || `Criterion ${idx + 1}`,
+      resolvedMaxMarks: Number(c.maxScore ?? c.maxMarks ?? c.marks ?? 10),
+    }));
+  }, [originalVersion, evaluation, linkedRubric]);
 
   // Calculate live revised total score
   const revisedTotalScore = useMemo(() => {
@@ -106,6 +160,68 @@ export const FacilitatorReEvaluation = () => {
       ...prev,
       [critId]: val
     }));
+  };
+
+  const handleRunAiReevaluation = async () => {
+    const requestId = evaluation?.reEvaluation?.id || evaluation?.id;
+    if (!requestId || isRunningAi || isDemo) return;
+    setIsRunningAi(true);
+    setAlertBanner(null);
+    try {
+      await evaluationApi.runAiReevaluation(requestId);
+      await fetchRecord();
+      setAlertBanner({ type: 'success', text: 'AI Re-Evaluation Advisory generated. Review below and click "Apply AI Suggestions" if you wish to copy them into your draft.' });
+    } catch (err) {
+      setAlertBanner({ type: 'warning', text: err?.userFriendlyMessage || err?.message || 'AI re-evaluation failed.' });
+    } finally {
+      setIsRunningAi(false);
+    }
+  };
+
+  const handleApplyAiSuggestions = () => {
+    const advisory = evaluation?.reEvaluation?.aiAdvisory;
+    if (!advisory || !Array.isArray(advisory.criteriaComparisons)) return;
+
+    const nextScores = { ...revisedScores };
+    const nextFeedback = { ...revisedCriterionFeedback };
+
+    criteria.forEach((crit, idx) => {
+      const comp =
+        advisory.criteriaComparisons.find(
+          (c) =>
+            (crit.id && c.criterionId && String(c.criterionId) === String(crit.id)) ||
+            String(c.criterionName || '').trim().toLowerCase() === String(crit.name || '').trim().toLowerCase()
+        ) || advisory.criteriaComparisons[idx];
+
+      if (comp && Number.isFinite(Number(comp.suggestedMarks))) {
+        nextScores[crit.id] = Number(comp.suggestedMarks);
+      }
+      if (comp && comp.suggestedJustification) {
+        nextFeedback[crit.id] = comp.suggestedJustification;
+      }
+    });
+
+    setRevisedScores(nextScores);
+    setRevisedCriterionFeedback(nextFeedback);
+    if (Array.isArray(advisory.strengths) && advisory.strengths.length > 0) {
+      setRevisedStrengths(advisory.strengths.join('\n'));
+    }
+    if (Array.isArray(advisory.improvements) && advisory.improvements.length > 0) {
+      setRevisedGrowthAreas(advisory.improvements.join('\n'));
+    }
+    if (advisory.appealSummary) {
+      setRevisedGeneralFeedback(advisory.appealSummary);
+    }
+    setAlertBanner({ type: 'success', text: 'AI suggestions copied into Proposed Re-Evaluation (Draft). Review and edit before finalizing.' });
+  };
+
+  const handleRetainOriginalGrade = () => {
+    setRevisedScores({ ...(originalVersion.criterionScores || {}) });
+    setRevisedCriterionFeedback({ ...(originalVersion.criterionFeedback || {}) });
+    setRevisedStrengths(originalVersion.strengths || '');
+    setRevisedGrowthAreas(originalVersion.growthAreas || '');
+    setRevisedGeneralFeedback(originalVersion.generalFeedback || '');
+    setAlertBanner({ type: 'success', text: 'Draft reset to Original Finalized Grade marks and feedback.' });
   };
 
   const handleCopyLink = (url) => {
@@ -174,6 +290,33 @@ export const FacilitatorReEvaluation = () => {
       setAlertBanner({ type: 'warning', text: err.message || 'Failed to finalize re-evaluation' });
     }
   };
+
+  if (isLoading) {
+    return (
+      <div className="p-12 text-center space-y-3">
+        <div className="w-8 h-8 rounded-full border-2 border-brand-blue border-t-transparent animate-spin mx-auto" />
+        <p className="text-xs font-semibold text-brand-text-secondary">Loading evaluation record...</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-12 text-center space-y-4">
+        <AlertCircle className="w-10 h-10 text-amber-500 mx-auto" />
+        <h2 className="text-lg font-bold text-brand-text-primary">Failed to Load Evaluation Record</h2>
+        <p className="text-xs text-brand-text-secondary">{loadError}</p>
+        <div className="flex items-center justify-center gap-2">
+          <Button variant="outline" size="sm" icon={RotateCcw} iconPosition="left" onClick={fetchRecord}>
+            Retry
+          </Button>
+          <Link to="/facilitator/evaluations">
+            <Button variant="primary" size="sm">Back to Evaluations</Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (!evaluation) {
     return (
@@ -263,7 +406,7 @@ export const FacilitatorReEvaluation = () => {
                 Student Appeal & Re-Evaluation Request
               </h3>
               <span className="text-[11px] text-purple-800">
-                Submitted: {evaluation.reEvaluation?.requestedAt || '12 Sep 2026, 11:20 AM'}
+                Submitted: {evaluation.reEvaluation?.requestedAt || 'Timestamp unavailable'}
               </span>
             </div>
           </div>
@@ -280,7 +423,7 @@ export const FacilitatorReEvaluation = () => {
             Student's Explanation / Reason:
           </span>
           <p className="p-3.5 bg-white rounded-xl border border-purple-200/90 text-purple-950 leading-relaxed italic font-medium">
-            "{evaluation.reEvaluation?.reason || 'Student requested a review of their score.'}"
+            {evaluation.reEvaluation?.reason ? `"${evaluation.reEvaluation.reason}"` : 'No appeal reason recorded.'}
           </p>
         </div>
 
@@ -363,7 +506,126 @@ export const FacilitatorReEvaluation = () => {
         </Card>
       )}
 
-      {/* Side-by-Side Dual Column: Version 1 (Original) vs Version 2 (Revised Workspace) */}
+      {/* AI Re-Evaluation Advisory Panel (Advisory Only - Never Auto-Finalizes) */}
+      <Card className="p-6 shadow-soft space-y-4 bg-gradient-to-br from-indigo-50/60 via-white to-white border-indigo-200">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-indigo-100 pb-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-indigo-600" />
+              <h3 className="text-sm font-bold text-brand-text-primary">
+                AI Re-Evaluation Advisory (Read-Only Suggestion)
+              </h3>
+              {evaluation.reEvaluation?.aiAdvisory?.appealAssessment && (
+                <Badge
+                  variant={
+                    evaluation.reEvaluation.aiAdvisory.appealAssessment === 'SUPPORTED'
+                      ? 'success'
+                      : evaluation.reEvaluation.aiAdvisory.appealAssessment === 'NOT_SUPPORTED'
+                      ? 'danger'
+                      : 'warning'
+                  }
+                  size="sm"
+                  className="text-[10px] font-bold"
+                >
+                  {evaluation.reEvaluation.aiAdvisory.appealAssessment}
+                </Badge>
+              )}
+            </div>
+            <p className="text-[11px] text-brand-text-secondary mt-0.5">
+              Independent evidence-grounded reassessment of the student appeal. Original finalized marks remain untouched until you explicitly apply or finalize.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!isDemo && !isCompleted && !isDeclined && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isRunningAi}
+                onClick={handleRunAiReevaluation}
+                className="text-xs border-indigo-300 text-indigo-700 hover:bg-indigo-50 font-semibold"
+                leftIcon={<Sparkles className="w-3.5 h-3.5" />}
+              >
+                {isRunningAi
+                  ? 'Running AI Re-Evaluation...'
+                  : evaluation.reEvaluation?.aiAdvisory
+                  ? 'Regenerate AI Advisory'
+                  : 'Run AI Re-Evaluation'}
+              </Button>
+            )}
+            {evaluation.reEvaluation?.aiAdvisory && !isCompleted && !isDeclined && (
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleApplyAiSuggestions}
+                className="text-xs font-bold"
+                leftIcon={<Check className="w-3.5 h-3.5" />}
+              >
+                Apply AI Suggestions
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {evaluation.reEvaluation?.aiStatus === 'failed' && evaluation.reEvaluation?.aiError && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+            <strong>AI Re-Evaluation Failed:</strong> {evaluation.reEvaluation.aiError}
+          </div>
+        )}
+
+        {evaluation.reEvaluation?.aiAdvisory ? (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <span className="px-3 py-1 rounded-xl bg-indigo-50 border border-indigo-200 font-bold text-indigo-800">
+                AI Suggested Total: {evaluation.reEvaluation.aiAdvisory.suggestedTotalMarks} / {evaluation.reEvaluation.aiAdvisory.totalMaxMarks || maxScore} pts
+                {' '}({evaluation.reEvaluation.aiAdvisory.markDifference >= 0 ? '+' : ''}{evaluation.reEvaluation.aiAdvisory.markDifference} vs Original)
+              </span>
+              {evaluation.reEvaluation.aiAdvisory.evidenceProvenance && (
+                <span className="text-[11px] text-brand-text-secondary">
+                  Evidence: {evaluation.reEvaluation.aiAdvisory.evidenceProvenance.evidenceSource || 'none'}
+                  {' • '}
+                  {evaluation.reEvaluation.aiAdvisory.evidenceProvenance.renderedImagesAttached || 0} screenshots attached
+                  {evaluation.reEvaluation.aiAdvisory.model ? ` • Model: ${evaluation.reEvaluation.aiAdvisory.model}` : ''}
+                </span>
+              )}
+            </div>
+
+            {evaluation.reEvaluation.aiAdvisory.appealSummary && (
+              <div className="p-3 rounded-xl bg-white border border-indigo-100 text-xs text-brand-text-primary leading-relaxed">
+                <strong className="block text-[10px] uppercase tracking-wider text-indigo-700 mb-1">Appeal Assessment Summary</strong>
+                {evaluation.reEvaluation.aiAdvisory.appealSummary}
+              </div>
+            )}
+
+            {Array.isArray(evaluation.reEvaluation.aiAdvisory.criteriaComparisons) && evaluation.reEvaluation.aiAdvisory.criteriaComparisons.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {evaluation.reEvaluation.aiAdvisory.criteriaComparisons.map((comp, idx) => (
+                  <div key={comp.criterionId || idx} className="p-3 rounded-xl bg-white border border-brand-border text-xs space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-brand-text-primary">{comp.criterionName}</span>
+                      <span className="font-bold text-indigo-700 shrink-0">
+                        {comp.originalMarks} → {comp.suggestedMarks} / {comp.maxMarks} pts ({comp.markDelta >= 0 ? '+' : ''}{comp.markDelta})
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-brand-text-secondary leading-relaxed">{comp.suggestedJustification}</p>
+                    {Array.isArray(comp.evidenceRefs) && comp.evidenceRefs.length > 0 && (
+                      <div className="text-[10px] text-indigo-600 font-medium">
+                        Evidence Refs: {comp.evidenceRefs.join(', ')}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-brand-text-secondary italic">
+            No AI Re-Evaluation Advisory generated yet. Click "Run AI Re-Evaluation" to analyze this appeal against verified submission evidence.
+          </p>
+        )}
+      </Card>
+
+      {/* Side-by-Side Dual Column: Version 1 (Original) vs Proposed Re-Evaluation (Draft) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* ============================================================ */}
         {/* LEFT CARD: Version 1 (Original Finalized Evaluation)        */}
@@ -378,7 +640,7 @@ export const FacilitatorReEvaluation = () => {
                 </h3>
               </div>
               <span className="text-[11px] text-brand-text-secondary block mt-0.5">
-                Evaluated: {originalVersion.evaluatedAt || evaluation.evaluationDate} by {originalVersion.evaluatedBy || 'Rohan Mehta'}
+                Evaluated: {originalVersion.evaluatedAt || evaluation.evaluationDate || evaluation.evaluatedAt || 'Timestamp unavailable'} by {originalVersion.reviewer || originalVersion.evaluatedBy || evaluation.reviewer || 'Evaluator unavailable'}
               </span>
             </div>
 
@@ -408,7 +670,7 @@ export const FacilitatorReEvaluation = () => {
                         {idx + 1}. {crit.name}
                       </span>
                       <span className="font-bold text-brand-blue">
-                        {origScore} / {crit.marks} pts
+                        {origScore} / {crit.resolvedMaxMarks} pts
                       </span>
                     </div>
                     <p className="text-[11px] text-brand-text-secondary italic">
@@ -429,7 +691,7 @@ export const FacilitatorReEvaluation = () => {
             <div className="p-3 bg-[#FBFBFA] rounded-xl border border-brand-border text-xs text-brand-text-primary space-y-1">
               <strong>General Remarks:</strong>
               <p className="text-[11px] text-brand-text-secondary leading-relaxed">
-                {originalVersion.generalFeedback || 'Work meets baseline criteria.'}
+                {originalVersion.generalFeedback || 'No general remarks recorded.'}
               </p>
             </div>
           </div>
@@ -444,17 +706,29 @@ export const FacilitatorReEvaluation = () => {
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-600" />
                 <h3 className="text-sm font-bold text-brand-text-primary">
-                  Version 2 (Revised Re-Evaluation Workspace)
+                  {isCompleted ? 'Version 2 (Finalized Revision)' : 'Proposed Re-Evaluation (Draft)'}
                 </h3>
               </div>
               <span className="text-[11px] text-emerald-700 font-medium block mt-0.5">
-                Facilitator-controlled revised scoring
+                {isCompleted ? 'Published facilitator revision' : 'Facilitator-controlled draft — not finalized until approved'}
               </span>
             </div>
 
-            <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
-              Revised: {revisedTotalScore} / {maxScore} pts ({Math.round((revisedTotalScore / maxScore) * 100)}%)
-            </span>
+            <div className="flex items-center gap-2">
+              {!isCompleted && !isDeclined && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRetainOriginalGrade}
+                  className="text-[11px]"
+                >
+                  Retain Original Grade
+                </Button>
+              )}
+              <span className="text-sm font-black text-emerald-700 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-200">
+                Revised: {revisedTotalScore} / {maxScore} pts ({Math.round((revisedTotalScore / maxScore) * 100)}%)
+              </span>
+            </div>
           </div>
 
           {/* Revised Criteria Scoring */}
@@ -479,7 +753,7 @@ export const FacilitatorReEvaluation = () => {
                           {idx + 1}. {crit.name}
                         </h4>
                         <span className="text-[10px] text-brand-text-secondary">
-                          Max: {crit.marks} marks
+                          Max: {crit.resolvedMaxMarks} marks
                         </span>
                       </div>
 
@@ -488,14 +762,14 @@ export const FacilitatorReEvaluation = () => {
                         <input
                           type="number"
                           min="0"
-                          max={crit.marks}
+                          max={crit.resolvedMaxMarks}
                           step="1"
                           disabled={isCompleted}
                           value={currentVal}
-                          onChange={(e) => handleScoreChange(crit.id, e.target.value, crit.marks)}
+                          onChange={(e) => handleScoreChange(crit.id, e.target.value, crit.resolvedMaxMarks)}
                           className="w-14 px-2 py-1 text-center font-bold text-xs rounded-xl border border-brand-border bg-white focus:outline-none focus:border-brand-blue"
                         />
-                        <span className="text-[11px] text-brand-text-secondary font-bold">/ {crit.marks}m</span>
+                        <span className="text-[11px] text-brand-text-secondary font-bold">/ {crit.resolvedMaxMarks} pts</span>
                       </div>
                     </div>
 

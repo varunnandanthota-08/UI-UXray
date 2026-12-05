@@ -110,11 +110,16 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
     const fallbackRatio =
       typeof performanceRatios === 'number'
         ? Math.max(0, Math.min(1, performanceRatios))
-        : 0.85
+        : 0
     const fallbackScore = Math.min(totalPossible, Math.max(0, Math.round(totalPossible * fallbackRatio)))
     return {
       criteriaResults: [],
-      totalSuggestedMarks: fallbackScore,
+      totalSuggestedMarks: typeof performanceRatios === 'number' ? fallbackScore : null,
+      assessedMarks: typeof performanceRatios === 'number' ? fallbackScore : null,
+      assessedPossibleMarks: typeof performanceRatios === 'number' ? totalPossible : 0,
+      assessedCriteriaCount: 0,
+      unassessableCriteriaCount: 0,
+      isPartial: false,
       totalPossible,
       isValidTotalWeights: false,
       warning: 'No rubric criteria provided; defaulted to baseline score calculation.',
@@ -124,6 +129,10 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
   const { normalizedWeights, isValidTotalWeights, warning } = normalizeCriterionWeights(criteriaList)
 
   let totalContribution = 0
+  let assessedPossibleMarks = 0
+  let assessedCriteriaCount = 0
+  let unassessableCriteriaCount = 0
+
   const criteriaResults = criteriaList.map((c, index) => {
     const rawMax = Number(c?.maxMarks)
     const maxMarks = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 0
@@ -132,6 +141,7 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
     const w_i = normalizedWeights[index]
 
     // Determine performance ratio and qualitative notes
+    let assessable = true
     let ratio = 0.85
     let status = 'PASS'
     let notes = 'Satisfies core expectations.'
@@ -141,7 +151,12 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
       if (typeof p === 'number') {
         ratio = Math.max(0, Math.min(1, p))
       } else if (p && typeof p === 'object') {
-        if (typeof p.ratio === 'number') ratio = Math.max(0, Math.min(1, p.ratio))
+        if (p.assessable === false) assessable = false
+        if (typeof p.ratio === 'number' && Number.isFinite(p.ratio)) {
+          ratio = Math.max(0, Math.min(1, p.ratio))
+        } else if (p.ratio === null || p.assessable === false) {
+          assessable = false
+        }
         if (p.status) status = p.status
         if (p.notes) notes = p.notes
       }
@@ -149,30 +164,35 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
       ratio = Math.max(0, Math.min(1, performanceRatios))
     }
 
-    let awardedMarks = 0
-    let contribution = 0
+    let awardedMarks = null
+    let contribution = null
 
-    if (maxMarks > 0) {
+    if (!assessable) {
+      unassessableCriteriaCount += 1
+      status = 'INSUFFICIENT_EVIDENCE'
+    } else if (maxMarks > 0) {
+      assessedCriteriaCount += 1
       awardedMarks = Math.min(maxMarks, Math.max(0, Math.round(maxMarks * ratio)))
-      // Exact contribution to assignment total marks T
       contribution = (awardedMarks / maxMarks) * w_i * totalPossible
+      assessedPossibleMarks += w_i * totalPossible
+      totalContribution += contribution
     } else {
+      assessedCriteriaCount += 1
       awardedMarks = 0
       contribution = 0
       status = 'INSUFFICIENT_EVIDENCE'
       notes = 'Criterion has zero or invalid maximum marks.'
     }
 
-    totalContribution += contribution
-
     const resultItem = {
       criterionName: c?.name || `Criterion ${index + 1}`,
       maxMarks,
+      assessable,
       awardedMarks,
       weightage,
       automatedStatus: status,
       automatedNotes: notes,
-      contribution: Number(contribution.toFixed(4)),
+      contribution: contribution !== null ? Number(contribution.toFixed(4)) : null,
     }
 
     if (c?._id) {
@@ -182,12 +202,22 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
     return resultItem
   })
 
-  // Final score cannot exceed assignment total marks and cannot be negative
-  const totalSuggestedMarks = Math.min(totalPossible, Math.max(0, Math.round(totalContribution)))
+  const roundedAssessedMarks =
+    assessedCriteriaCount > 0
+      ? Math.min(totalPossible, Math.max(0, Math.round(totalContribution)))
+      : null
+  const hasUnassessable = unassessableCriteriaCount > 0
+  const isPartial = hasUnassessable && assessedCriteriaCount > 0
+  const totalSuggestedMarks = hasUnassessable ? null : roundedAssessedMarks
 
   return {
     criteriaResults,
     totalSuggestedMarks,
+    assessedMarks: roundedAssessedMarks,
+    assessedPossibleMarks: Math.round(assessedPossibleMarks * 100) / 100,
+    assessedCriteriaCount,
+    unassessableCriteriaCount,
+    isPartial,
     totalPossible,
     isValidTotalWeights,
     warning,

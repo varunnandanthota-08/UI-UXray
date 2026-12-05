@@ -6,13 +6,21 @@
 
 import apiClient from './apiClient';
 import mockStudentService from '../services/mockStudentApi';
+import { CANONICAL_COURSES } from '../data/curriculum';
 import {
   fromBackendAssignment,
   toBackendSubmission,
   fromBackendSubmission,
   fromBackendRubric,
-  fromBackendEvaluation
+  fromBackendEvaluation,
+  unwrapBackendData
 } from './facilitatorApi';
+
+export function isStudentDemoSession() {
+  if (typeof window === 'undefined') return false;
+  const token = localStorage.getItem('barabari_student_token');
+  return typeof token === 'string' && token.startsWith('demo-token-');
+}
 
 /**
  * Validates whether an identifier matches a 24-character hexadecimal MongoDB ObjectId.
@@ -118,150 +126,235 @@ export function resolveAssignmentAction({
   };
 }
 
-// Helper to execute request with graceful fallback to mock data for offline/dev mode
-async function withFallback(apiCall, mockCall) {
-  try {
-    const result = await apiCall();
-    if (result !== undefined) {
-      if (result && typeof result === 'object' && 'data' in result && !result.config) {
-        return result;
-      }
-      return { success: true, data: result };
-    }
-  } catch (error) {
-    const isNetworkOrOffline =
-      !error.response ||
-      error.code === 'ERR_NETWORK' ||
-      error.code === 'ECONNABORTED' ||
-      error.code === 'ECONNREFUSED';
-    const isPendingBackend =
-      error.response?.status === 404 ||
-      error.response?.status === 501 ||
-      error.response?.status === 503;
+function enrichCoursesWithAssignments(courses, assignments = [], submissions = []) {
+  return courses.map((course) => {
+    const courseAssignments = assignments.filter(
+      (a) => !a.courseId || a.courseId === course.id
+    );
+    const units = (course.units || []).map((unit) => {
+      const unitAsgs = courseAssignments.filter((a) => a.unitId === unit.id);
+      let completedCount = 0;
+      let activeCount = 0;
+      const enrichedAsgs = unitAsgs.map((asg) => {
+        const sub = submissions.find((s) => s.assignmentId === asg.id);
+        const isEvaluated = Boolean(
+          sub &&
+            (sub.status === 'PUBLISHED' || sub.status === 'APPROVED' || sub.evaluationStatus === 'FINALIZED') &&
+            sub.evaluationId
+        );
+        if (isEvaluated) completedCount += 1;
+        else if (sub) activeCount += 1;
+        return {
+          ...asg,
+          submissionId: sub?.id || null,
+          evaluationId: sub?.evaluationId || null,
+        };
+      });
 
-    if (isNetworkOrOffline || isPendingBackend) {
-      return await mockCall();
-    }
+      const status =
+        enrichedAsgs.length > 0 && completedCount === enrichedAsgs.length
+          ? 'COMPLETED'
+          : enrichedAsgs.length > 0 || activeCount > 0
+          ? 'CURRENT'
+          : 'NOT_STARTED';
 
-    console.warn('[Student API] Backend error:', error.response?.status, error.message);
-    throw error;
-  }
-  return await mockCall();
+      return {
+        ...unit,
+        status,
+        assignments: enrichedAsgs,
+      };
+    });
+
+    const completedUnits = units.filter((u) => u.status === 'COMPLETED').length;
+    const totalUnits = units.length || course.totalUnits || 6;
+    const progress = totalUnits > 0 ? Math.round((completedUnits / totalUnits) * 100) : 0;
+    const currentUnit = units.find((u) => u.status === 'CURRENT') || units[0];
+
+    return {
+      ...course,
+      totalUnits,
+      completedUnits,
+      progress,
+      currentUnitTitle: currentUnit
+        ? `Unit 0${currentUnit.unitNumber} • ${currentUnit.title}`
+        : course.phase,
+      units,
+    };
+  });
 }
 
 export const studentApi = {
   getStudentProfile: async () => {
-    return withFallback(
-      () => apiClient.get('/auth/me', { role: 'student' }),
-      () => mockStudentService.getStudentProfile()
-    );
+    if (isStudentDemoSession()) {
+      return mockStudentService.getStudentProfile();
+    }
+    const res = await apiClient.get('/auth/me', { role: 'student' });
+    return { success: true, data: res.data?.user || unwrapBackendData(res) };
   },
 
-  // Course/Unit APIs are not in current backend; keeping on mock layer as required
+  // Canonical Curriculum + Real Assignments/Submissions Synchronization
   getCourses: async () => {
-    return withFallback(
-      () => apiClient.get('/courses', { role: 'student' }),
-      () => mockStudentService.getCourses()
-    );
+    if (isStudentDemoSession()) {
+      return mockStudentService.getCourses();
+    }
+    const [curRes, asgRes, subRes] = await Promise.all([
+      apiClient.get('/curriculum/courses', { role: 'student' }).catch(() => null),
+      studentApi.getStudentAssignments().catch(() => ({ data: [] })),
+      studentApi.getStudentSubmissions().catch(() => ({ data: [] })),
+    ]);
+    const rawCourses = curRes ? unwrapBackendData(curRes) : null;
+    const baseCourses = Array.isArray(rawCourses) && rawCourses.length > 0 ? rawCourses : CANONICAL_COURSES;
+    const assignments = Array.isArray(asgRes?.data) ? asgRes.data : [];
+    const submissions = Array.isArray(subRes?.data) ? subRes.data : [];
+    return {
+      success: true,
+      data: enrichCoursesWithAssignments(baseCourses, assignments, submissions),
+    };
   },
 
   getCourse: async (courseId) => {
-    return withFallback(
-      () => apiClient.get(`/courses/${courseId}`, { role: 'student' }),
-      () => mockStudentService.getCourse(courseId)
-    );
+    if (isStudentDemoSession()) {
+      return mockStudentService.getCourse(courseId);
+    }
+    const [curRes, asgRes, subRes] = await Promise.all([
+      apiClient.get(`/curriculum/courses/${courseId}`, { role: 'student' }).catch((err) => {
+        if (err?.response?.status === 403 || err?.response?.status === 404) throw err;
+        return null;
+      }),
+      studentApi.getStudentAssignments().catch(() => ({ data: [] })),
+      studentApi.getStudentSubmissions().catch(() => ({ data: [] })),
+    ]);
+    const rawCourse = curRes ? unwrapBackendData(curRes) : null;
+    const baseCourse = rawCourse || CANONICAL_COURSES.find((c) => c.id === courseId) || CANONICAL_COURSES[0];
+    const assignments = Array.isArray(asgRes?.data) ? asgRes.data : [];
+    const submissions = Array.isArray(subRes?.data) ? subRes.data : [];
+    const [enriched] = enrichCoursesWithAssignments([baseCourse], assignments, submissions);
+    return { success: true, data: enriched };
   },
 
   getUnit: async (unitId) => {
-    return withFallback(
-      () => apiClient.get(`/units/${unitId}`, { role: 'student' }),
-      () => mockStudentService.getUnit(unitId)
+    if (isStudentDemoSession()) {
+      return mockStudentService.getUnit(unitId);
+    }
+    const [unitRes, asgRes, subRes] = await Promise.all([
+      apiClient.get(`/curriculum/units/${unitId}`, { role: 'student' }),
+      studentApi.getStudentAssignments(),
+      studentApi.getStudentSubmissions().catch(() => ({ data: [] })),
+    ]);
+    const rawUnit = unwrapBackendData(unitRes);
+    const assignments = (Array.isArray(asgRes?.data) ? asgRes.data : []).filter(
+      (a) => a.unitId === rawUnit.id && (!rawUnit.courseId || !a.courseId || a.courseId === rawUnit.courseId)
     );
+    const submissions = Array.isArray(subRes?.data) ? subRes.data : [];
+    const enrichedAsgs = assignments.map((asg) => {
+      const sub = submissions.find((s) => s.assignmentId === asg.id);
+      return {
+        ...asg,
+        submissionId: sub?.id || null,
+        evaluationId: sub?.evaluationId || null,
+      };
+    });
+
+    const isCompleted =
+      enrichedAsgs.length > 0 &&
+      enrichedAsgs.every((a) => {
+        const sub = submissions.find((s) => s.assignmentId === a.id);
+        return Boolean(
+          sub &&
+            (sub.status === 'PUBLISHED' || sub.status === 'APPROVED' || sub.evaluationStatus === 'FINALIZED') &&
+            sub.evaluationId
+        );
+      });
+
+    return {
+      success: true,
+      data: {
+        ...rawUnit,
+        status: isCompleted ? 'COMPLETED' : enrichedAsgs.length > 0 ? 'CURRENT' : 'NOT_STARTED',
+        assignments: enrichedAsgs,
+        associatedAssignment: enrichedAsgs[0] || null,
+      },
+    };
   },
 
   // Real Backend Assignments: GET /api/assignments, GET /api/assignments/:id
   getStudentAssignments: async () => {
-    return withFallback(
-      async () => {
-        const res = await apiClient.get('/assignments', { role: 'student' });
-        const list = Array.isArray(res.data) ? res.data : [];
-        return { success: true, data: list.map(fromBackendAssignment) };
-      },
-      () => mockStudentService.getStudentAssignments()
-    );
+    if (isStudentDemoSession()) {
+      return mockStudentService.getStudentAssignments();
+    }
+    const res = await apiClient.get('/assignments', { role: 'student' });
+    const raw = unwrapBackendData(res);
+    const list = Array.isArray(raw) ? raw : [];
+    return { success: true, data: list.map(fromBackendAssignment) };
   },
 
   getAssignment: async (assignmentId) => {
-    if (!isValidMongoId(assignmentId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.getAssignment(assignmentId);
     }
-    return withFallback(
-      async () => {
-        const res = await apiClient.get(`/assignments/${assignmentId}`, { role: 'student' });
-        return { success: true, data: fromBackendAssignment(res.data) };
-      },
-      () => mockStudentService.getAssignment(assignmentId)
-    );
+    if (!isValidMongoId(assignmentId)) {
+      throw new Error('Invalid assignment ID');
+    }
+    const res = await apiClient.get(`/assignments/${assignmentId}`, { role: 'student' });
+    const raw = unwrapBackendData(res);
+    return { success: true, data: fromBackendAssignment(raw) };
   },
 
   // Real Backend Rubric: GET /api/assignments/:assignmentId/rubric
   getAssignmentRubric: async (assignmentId) => {
-    if (!isValidMongoId(assignmentId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.getAssignmentRubric(assignmentId);
     }
-    return withFallback(
-      async () => {
-        const res = await apiClient.get(`/assignments/${assignmentId}/rubric`, { role: 'student' });
-        return { success: true, data: fromBackendRubric(res.data) };
-      },
-      () => mockStudentService.getAssignmentRubric(assignmentId)
-    );
+    if (!isValidMongoId(assignmentId)) {
+      return { success: true, data: { criteria: [] } };
+    }
+    try {
+      const res = await apiClient.get(`/assignments/${assignmentId}/rubric`, { role: 'student' });
+      const raw = unwrapBackendData(res);
+      return { success: true, data: fromBackendRubric(raw) };
+    } catch (err) {
+      if (err?.response?.status === 404) {
+        return { success: true, data: { criteria: [] } };
+      }
+      throw err;
+    }
   },
 
   // Real Backend Submissions: POST /api/assignments/:assignmentId/submissions
   submitAssignment: async (payload) => {
     const assignmentId = payload?.assignmentId;
-    if (!isValidMongoId(assignmentId)) {
+    if (isStudentDemoSession() || !isValidMongoId(assignmentId)) {
+      if (!isStudentDemoSession()) {
+        throw new Error('Invalid assignment ID');
+      }
       return mockStudentService.submitAssignment(payload);
     }
-    return withFallback(
-      async () => {
-        const bePayload = toBackendSubmission(payload);
-        const res = await apiClient.post(`/assignments/${assignmentId}/submissions`, bePayload, { role: 'student' });
-        const data = res.data?.data !== undefined ? res.data.data : res.data;
-        return {
-          success: true,
-          data: fromBackendSubmission(data),
-          message: 'Assignment submitted successfully.'
-        };
-      },
-      () => mockStudentService.submitAssignment(payload)
-    );
+    const bePayload = toBackendSubmission(payload);
+    const res = await apiClient.post(`/assignments/${assignmentId}/submissions`, bePayload, { role: 'student' });
+    const data = unwrapBackendData(res);
+    return {
+      success: true,
+      data: fromBackendSubmission(data),
+      message: 'Assignment submitted successfully.'
+    };
   },
 
   // Real Backend My Submission: GET /api/assignments/:assignmentId/my-submission
   getMySubmission: async (assignmentId) => {
-    if (!isValidMongoId(assignmentId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.getMySubmission
         ? mockStudentService.getMySubmission(assignmentId)
         : { success: true, data: null };
     }
+    if (!isValidMongoId(assignmentId)) {
+      return { success: true, data: null };
+    }
     try {
       const res = await apiClient.get(`/assignments/${assignmentId}/my-submission`, { role: 'student' });
-      const data = res.data?.data !== undefined ? res.data.data : res.data;
+      const data = unwrapBackendData(res);
       return { success: true, data: fromBackendSubmission(data) };
     } catch (err) {
-      if (err.response?.status === 404 || err.response?.status === 503) {
-        if (mockStudentService.getMySubmission) {
-          return mockStudentService.getMySubmission(assignmentId);
-        }
-        return { success: true, data: null };
-      }
-      const isNetwork = !err.response || err.code === 'ERR_NETWORK' || err.code === 'ECONNREFUSED';
-      if (isNetwork) {
-        if (mockStudentService.getMySubmission) {
-          return mockStudentService.getMySubmission(assignmentId);
-        }
+      if (err.response?.status === 404) {
         return { success: true, data: null };
       }
       throw err;
@@ -270,137 +363,134 @@ export const studentApi = {
 
   // Real Backend Student History: GET /api/submissions/student/mine
   getStudentSubmissions: async () => {
-    const mockRes = await mockStudentService.getStudentSubmissions();
-    const mockList = Array.isArray(mockRes?.data) ? mockRes.data : [];
-    return withFallback(
-      async () => {
-        const res = await apiClient.get('/submissions/student/mine', { role: 'student' });
-        const backendRaw = Array.isArray(res.data)
-          ? res.data
-          : (Array.isArray(res.data?.data) ? res.data.data : []);
-        const backendList = backendRaw.map(fromBackendSubmission);
-
-        // Merge backend submissions with mock storage submissions so mock submissions
-        // (like asg-4, asg-3, asg-2) are preserved alongside real backend submissions.
-        const merged = [...backendList];
-        for (const mockItem of mockList) {
-          const exists = merged.some(
-            (b) => b.id === mockItem.id || (b.assignmentId === mockItem.assignmentId && (b.attempt || 1) === (mockItem.attempt || 1))
-          );
-          if (!exists) {
-            merged.push(mockItem);
-          }
-        }
-        return { success: true, data: merged };
-      },
-      () => Promise.resolve(mockRes)
-    );
+    if (isStudentDemoSession()) {
+      return mockStudentService.getStudentSubmissions();
+    }
+    const res = await apiClient.get('/submissions/student/mine', { role: 'student' });
+    const raw = unwrapBackendData(res);
+    const backendRaw = Array.isArray(raw) ? raw : [];
+    return { success: true, data: backendRaw.map(fromBackendSubmission) };
   },
 
   // Real Backend Submission Detail: GET /api/submissions/:id
   getSubmission: async (submissionId) => {
-    if (!isValidMongoId(submissionId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.getSubmission(submissionId);
     }
-    return withFallback(
-      async () => {
-        const res = await apiClient.get(`/submissions/${submissionId}`, { role: 'student' });
-        const data = res.data?.data !== undefined ? res.data.data : res.data;
-        return { success: true, data: fromBackendSubmission(data) };
-      },
-      () => mockStudentService.getSubmission(submissionId)
-    );
+    if (!isValidMongoId(submissionId)) {
+      throw new Error('Invalid submission ID');
+    }
+    const res = await apiClient.get(`/submissions/${submissionId}`, { role: 'student' });
+    const data = unwrapBackendData(res);
+    return { success: true, data: fromBackendSubmission(data) };
   },
 
   // Real Backend Submission Update: PUT /api/submissions/:id
   updateSubmission: async (submissionId, payload) => {
-    if (!isValidMongoId(submissionId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.updateSubmission
         ? mockStudentService.updateSubmission(submissionId, payload)
         : mockStudentService.getSubmission(submissionId);
     }
-    return withFallback(
-      async () => {
-        const bePayload = toBackendSubmission(payload);
-        const res = await apiClient.put(`/submissions/${submissionId}`, bePayload, { role: 'student' });
-        return { success: true, data: fromBackendSubmission(res.data) };
-      },
-      () => mockStudentService.getSubmission(submissionId)
-    );
+    if (!isValidMongoId(submissionId)) {
+      throw new Error('Invalid submission ID');
+    }
+    const bePayload = toBackendSubmission(payload);
+    const res = await apiClient.put(`/submissions/${submissionId}`, bePayload, { role: 'student' });
+    return { success: true, data: fromBackendSubmission(unwrapBackendData(res)) };
   },
 
   getEvaluation: async (evaluationId) => {
-    if (!isValidMongoId(evaluationId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.getEvaluation(evaluationId);
     }
-    return withFallback(
-      async () => {
-        const res = await apiClient.get(`/evaluations/${evaluationId}`, { role: 'student' });
-        return { success: true, data: fromBackendEvaluation(res.data, { forStudent: true }) };
-      },
-      () => mockStudentService.getEvaluation(evaluationId)
-    );
+    if (!isValidMongoId(evaluationId)) {
+      throw new Error('Invalid evaluation ID');
+    }
+    const res = await apiClient.get(`/evaluations/${evaluationId}`, { role: 'student' });
+    return { success: true, data: fromBackendEvaluation(unwrapBackendData(res), { forStudent: true }) };
   },
 
   requestReEvaluation: async (payload) => {
     const evalId = payload?.evaluationId;
-    if (!isValidMongoId(evalId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.requestReEvaluation(payload);
     }
-    return withFallback(
-      async () => {
-        const res = await apiClient.post('/re-evaluations', payload, { role: 'student' });
-        return { success: true, data: res.data };
-      },
-      () => mockStudentService.requestReEvaluation(payload)
-    );
+    if (!isValidMongoId(evalId)) {
+      throw new Error('Invalid evaluation ID');
+    }
+    const res = await apiClient.post('/re-evaluations', payload, { role: 'student' });
+    return { success: true, data: unwrapBackendData(res) };
   },
 
   getReEvaluation: async (evaluationId) => {
-    if (!isValidMongoId(evaluationId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.getReEvaluation(evaluationId);
     }
-    return withFallback(
-      async () => {
-        try {
-          const res = await apiClient.get(`/re-evaluations/${evaluationId}`, { role: 'student' });
-          return { success: true, data: res.data };
-        } catch (err) {
-          if (err.response && (err.response.status === 404 || err.response.status === 503)) {
-            return { success: true, data: null };
-          }
-          throw err;
-        }
-      },
-      () => mockStudentService.getReEvaluation(evaluationId)
-    );
+    if (!isValidMongoId(evaluationId)) {
+      return { success: true, data: null };
+    }
+    try {
+      const res = await apiClient.get(`/re-evaluations/${evaluationId}`, { role: 'student' });
+      return { success: true, data: unwrapBackendData(res) };
+    } catch (err) {
+      if (err.response && err.response.status === 404) {
+        return { success: true, data: null };
+      }
+      throw err;
+    }
   },
 
   updateStudentProfile: async (profileData) => {
-    return withFallback(
-      () => apiClient.put('/student/profile', profileData, { role: 'student' }),
-      () => mockStudentService.updateStudentProfile(profileData)
-    );
+    if (isStudentDemoSession()) {
+      return mockStudentService.updateStudentProfile(profileData);
+    }
+    try {
+      const raw = localStorage.getItem('barabari_active_student_user');
+      const existing = raw ? JSON.parse(raw) : {};
+      const updated = { ...existing, ...profileData };
+      localStorage.setItem('barabari_active_student_user', JSON.stringify(updated));
+      return { success: true, data: updated };
+    } catch {
+      return { success: true, data: profileData };
+    }
   },
 
   saveDraft: async (assignmentId, draftData) => {
-    if (!isValidMongoId(assignmentId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.saveDraft(assignmentId, draftData);
     }
-    return withFallback(
-      () => apiClient.post(`/assignments/${assignmentId}/draft`, draftData, { role: 'student' }),
-      () => mockStudentService.saveDraft(assignmentId, draftData)
-    );
+    if (!isValidMongoId(assignmentId)) {
+      return { success: true, data: null };
+    }
+    try {
+      const userRaw = localStorage.getItem('barabari_active_student_user');
+      const userObj = userRaw ? JSON.parse(userRaw) : null;
+      const key = `barabari_student_draft_${userObj?.id || 'user'}_${assignmentId}`;
+      const record = { ...draftData, assignmentId, updatedAt: new Date().toISOString() };
+      localStorage.setItem(key, JSON.stringify(record));
+      return { success: true, data: record };
+    } catch {
+      return { success: true, data: draftData };
+    }
   },
 
   getDraft: async (assignmentId) => {
-    if (!isValidMongoId(assignmentId)) {
+    if (isStudentDemoSession()) {
       return mockStudentService.getDraft(assignmentId);
     }
-    return withFallback(
-      () => apiClient.get(`/assignments/${assignmentId}/draft`, { role: 'student' }),
-      () => mockStudentService.getDraft(assignmentId)
-    );
+    if (!isValidMongoId(assignmentId)) {
+      return { success: true, data: null };
+    }
+    try {
+      const userRaw = localStorage.getItem('barabari_active_student_user');
+      const userObj = userRaw ? JSON.parse(userRaw) : null;
+      const key = `barabari_student_draft_${userObj?.id || 'user'}_${assignmentId}`;
+      const raw = localStorage.getItem(key);
+      return { success: true, data: raw ? JSON.parse(raw) : null };
+    } catch {
+      return { success: true, data: null };
+    }
   }
 };
 

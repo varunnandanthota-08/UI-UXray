@@ -11,6 +11,7 @@
  */
 
 import apiClient from './apiClient';
+import { CANONICAL_COURSES, getCanonicalUnitMeta } from '../data/curriculum';
 import {
   getFacilitatorAssignments,
   createFacilitatorAssignment as mockCreateAssignment,
@@ -38,13 +39,167 @@ import {
   getFacilitatorSettings,
   saveFacilitatorSettings,
   resetFacilitatorSettings,
-  mockFacilitatorCourses,
+  DEFAULT_FACILITATOR_SETTINGS,
   mockFacilitatorUser
 } from '../data/mockFacilitatorData';
 
 /**
  * Normalization & Status Mapping Helpers
  */
+export function notifyFacilitatorDataChanged() {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('barabari_facilitator_data_changed'));
+  }
+}
+
+function getStoredFacilitatorProfile() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('barabari_facilitator_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildRealSettingsFromUser(userObj = {}) {
+  const defaults = JSON.parse(JSON.stringify(DEFAULT_FACILITATOR_SETTINGS));
+  return {
+    profile: {
+      name: userObj.name || '',
+      email: userObj.email || '',
+      role: userObj.role || 'Lead Design Facilitator',
+      cohort: userObj.cohort || 'Cohort 4 • UI/UX Product Design',
+      organization: userObj.organization || 'Barabari Collective Design Studio',
+      bio: userObj.bio || '',
+      officeHours: userObj.officeHours || '',
+      avatar: userObj.avatar || ''
+    },
+    evaluation: defaults.evaluation,
+    notifications: defaults.notifications,
+    interface: defaults.interface
+  };
+}
+
+function getRealSettingsKey() {
+  const user = getStoredFacilitatorProfile();
+  return `barabari_facilitator_prefs_${user?.id || user?._id || 'default'}`;
+}
+
+export function deduplicateClientSubmissions(list = []) {
+  const valid = (Array.isArray(list) ? list : []).filter(
+    (s) => s && String(s.status || '').toUpperCase() !== 'DRAFT'
+  );
+  const sorted = [...valid].sort((a, b) => {
+    const ta = a.submittedAt ? new Date(a.submittedAt).getTime() : 0;
+    const tb = b.submittedAt ? new Date(b.submittedAt).getTime() : 0;
+    if (tb !== ta) return tb - ta;
+    const aEval = a.evaluationStatus === 'EVALUATED' ? 1 : 0;
+    const bEval = b.evaluationStatus === 'EVALUATED' ? 1 : 0;
+    return bEval - aEval;
+  });
+  const seen = new Set();
+  const out = [];
+  for (const s of sorted) {
+    const stuId = String(s.studentId || '');
+    const asgId = String(s.assignmentId || '');
+    const key = `${stuId}::${asgId}`;
+    if (stuId && asgId) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    out.push(s);
+  }
+  return out;
+}
+
+export function parseStructuredFacilitatorComments(rawComments = '') {
+  if (!rawComments || typeof rawComments !== 'string') {
+    return { generalFeedback: '', strengths: '', growthAreas: '' };
+  }
+  const sections = rawComments.split(/\n{2,}/);
+  const generalParts = [];
+  let strengths = '';
+  let growthAreas = '';
+  for (const block of sections) {
+    const trimmed = block.trim();
+    if (/^Strengths:/i.test(trimmed)) {
+      strengths = trimmed.replace(/^Strengths:\s*/i, '').trim();
+    } else if (/^Growth Areas:/i.test(trimmed)) {
+      growthAreas = trimmed.replace(/^Growth Areas:\s*/i, '').trim();
+    } else if (trimmed) {
+      generalParts.push(trimmed);
+    }
+  }
+  return {
+    generalFeedback: generalParts.join('\n\n'),
+    strengths,
+    growthAreas,
+  };
+}
+
+export function fromBackendBatch(b) {
+  if (!b) return null;
+  const id = b._id || b.id;
+  const items = Array.isArray(b.items)
+    ? b.items.map((item) => {
+        const submission = item.submission ? fromBackendSubmission(item.submission) : null;
+        const evaluation = item.evaluation ? fromBackendEvaluation(item.evaluation) : (submission?.evaluation || null);
+        const derivedStatus =
+          item.derivedStatus ||
+          (evaluation?.evaluationStatus === 'FINALIZED' || submission?.evaluationStatus === 'EVALUATED'
+            ? 'FINALIZED'
+            : item.aiStatus === 'failed'
+            ? 'FAILED'
+            : item.aiStatus === 'processing'
+            ? 'PROCESSING'
+            : item.aiStatus === 'review_required' || evaluation
+            ? 'REVIEW_REQUIRED'
+            : 'PENDING');
+
+        return {
+          ...item,
+          submissionId: item.submissionId || submission?.id || '',
+          reevaluationRequestId: item.reevaluationRequestId || item.reEvaluation?.id || null,
+          studentId: item.studentId || submission?.studentId || '',
+          status: derivedStatus,
+          derivedStatus,
+          aiStatus: item.aiStatus || 'pending',
+          errorMessage: item.errorMessage || '',
+          errorCategory: item.errorCategory || '',
+          errorDetails: item.errorDetails || '',
+          submission,
+          evaluation,
+          reEvaluation: item.reEvaluation || null,
+        };
+      })
+    : [];
+
+  return {
+    ...b,
+    id,
+    _id: id,
+    batchMode: b.batchMode === 'reevaluation' ? 'reevaluation' : 'initial',
+    assignmentId: b.assignmentId?._id || b.assignmentId || '',
+    rubricId: b.rubricId?._id || b.rubricId || null,
+    items,
+    totalSelected: b.totalSelected ?? items.length,
+    finalizedCount: b.finalizedCount ?? items.filter((i) => i.derivedStatus === 'FINALIZED').length,
+    remainingCount: b.remainingCount ?? items.filter((i) => i.derivedStatus !== 'FINALIZED').length,
+    failedCount: b.failedCount ?? items.filter((i) => i.derivedStatus === 'FAILED').length,
+    status: b.status ? String(b.status).toUpperCase() : 'REVIEW_REQUIRED',
+    createdAtFormatted: b.createdAt
+      ? new Date(b.createdAt).toLocaleString('en-US', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : 'Recently',
+  };
+}
+
 export function isValidMongoId(id) {
   return typeof id === 'string' && /^[0-9a-fA-F]{24}$/.test(id.trim());
 }
@@ -53,6 +208,14 @@ export function isDemoSession() {
   if (typeof window === 'undefined') return false;
   const token = localStorage.getItem('barabari_facilitator_token');
   return typeof token === 'string' && token.startsWith('demo-token-');
+}
+
+export function unwrapBackendData(res) {
+  const body = res && typeof res === 'object' && 'data' in res ? res.data : res;
+  if (body && typeof body === 'object' && !Array.isArray(body) && 'success' in body && 'data' in body) {
+    return body.data;
+  }
+  return body;
 }
 
 export function mapBackendStatusToFrontend(status) {
@@ -111,8 +274,10 @@ export function fromBackendAssignment(b) {
   const requirements = Array.isArray(b.requirements)
     ? b.requirements.map((req, idx) => {
         if (typeof req === 'object' && req !== null) {
+          const reqId = req.requirementId || req.id || `req-${idx + 1}`;
           return {
-            id: req.id || req.requirementId || `req-${idx + 1}`,
+            id: reqId,
+            requirementId: reqId,
             title: req.title || '',
             description: req.description || '',
             required: req.required !== false,
@@ -120,10 +285,12 @@ export function fromBackendAssignment(b) {
           };
         }
         const str = String(req);
+        const reqId = `req-${idx + 1}`;
         const colonIdx = str.indexOf(':');
         if (colonIdx !== -1) {
           return {
-            id: `req-${idx + 1}`,
+            id: reqId,
+            requirementId: reqId,
             title: str.slice(0, colonIdx).trim(),
             description: str.slice(colonIdx + 1).trim(),
             required: true,
@@ -131,7 +298,8 @@ export function fromBackendAssignment(b) {
           };
         }
         return {
-          id: `req-${idx + 1}`,
+          id: reqId,
+          requirementId: reqId,
           title: str,
           description: '',
           required: true,
@@ -140,10 +308,13 @@ export function fromBackendAssignment(b) {
       })
     : [];
 
+  const unitMeta = getCanonicalUnitMeta(b.unitId || 'unit-4', b.courseId || 'course-uiux-101');
+
   return {
     ...b,
     id,
     _id: id,
+    rubricId: b.rubricId?._id || b.rubricId || null,
     title: b.title || '',
     description: b.description || '',
     instructions: b.instructions || '',
@@ -156,12 +327,14 @@ export function fromBackendAssignment(b) {
     dueDateFormatted,
     status: mapBackendStatusToFrontend(b.status),
     requirements,
-    courseId: b.courseId || 'course-uiux-101',
-    courseTitle: b.courseTitle || 'UI/UX Design Studio Apprenticeship',
-    unitId: b.unitId || 'unit-4',
-    unitTitle: b.unitTitle || 'Unit 4: High-Fidelity Prototyping & Design Systems',
-    sprint: b.assignmentType || b.sprint || 'Sprint 07',
-    phase: b.phase || 'Phase 2 • Interactive Prototyping',
+    courseId: b.courseId || unitMeta.courseId,
+    courseTitle: b.courseTitle || unitMeta.courseTitle,
+    cohort: b.cohort || unitMeta.cohort,
+    unitId: b.unitId || unitMeta.unitId,
+    unitNumber: b.unitNumber ?? unitMeta.unitNumber,
+    unitTitle: b.unitTitle || unitMeta.unitTitle,
+    sprint: b.assignmentType || b.sprint || `Sprint 0${b.unitNumber ?? unitMeta.unitNumber}`,
+    phase: b.phase || unitMeta.phase,
     totalEnrolled: b.totalEnrolled ?? 28,
     submittedCount: b.submittedCount ?? 0,
     evaluatedCount: b.evaluatedCount ?? 0,
@@ -197,17 +370,32 @@ export function toBackendAssignment(f) {
     : [];
 
   const totalMarks = Number(f.totalMarks ?? f.maxScore ?? 20);
+  const unitMeta = getCanonicalUnitMeta(f.unitId || 'unit-4', f.courseId || 'course-uiux-101');
 
-  return {
+  const payload = {
     title: (f.title || '').trim(),
     description: (f.description || '').trim(),
     instructions: (f.submissionInstructions || f.instructions || f.figmaGuidance || '').trim(),
     requirements,
-    assignmentType: f.sprint || f.assignmentType || 'Sprint 07',
+    assignmentType: f.sprint || f.assignmentType || `Sprint 0${unitMeta.unitNumber}`,
+    courseId: unitMeta.courseId,
+    courseTitle: f.courseTitle || unitMeta.courseTitle,
+    cohort: f.cohort || unitMeta.cohort,
+    unitId: unitMeta.unitId,
+    unitNumber: unitMeta.unitNumber,
+    unitTitle: f.unitTitle || unitMeta.unitTitle,
+    phase: f.phase || unitMeta.phase,
     totalMarks: totalMarks > 0 ? totalMarks : 20,
     deadline,
     status,
   };
+
+  if (f.rubricId !== undefined) {
+    payload.rubricId = isValidMongoId(f.rubricId) ? f.rubricId : (f.rubricId === null || f.rubricId === '' ? null : undefined);
+    if (payload.rubricId === undefined) delete payload.rubricId;
+  }
+
+  return payload;
 }
 
 export function fromBackendSubmission(s) {
@@ -240,6 +428,21 @@ export function fromBackendSubmission(s) {
   }
 
   const { status, evaluationStatus } = mapBackendSubmissionStatus(s.status);
+  const normalizedEval = s.evaluation ? fromBackendEvaluation(s.evaluation) : null;
+  const resolvedEvalId =
+    (typeof s.evaluationId === 'object' ? s.evaluationId?._id || s.evaluationId?.id : s.evaluationId) ||
+    normalizedEval?.id ||
+    null;
+  const isApproved =
+    String(s.status || '').toLowerCase() === 'evaluated' ||
+    normalizedEval?.evaluationStatus === 'FINALIZED' ||
+    normalizedEval?.status === 'FINALIZED';
+  const resolvedScore =
+    s.score !== undefined && s.score !== null
+      ? Number(s.score)
+      : isApproved && normalizedEval
+      ? normalizedEval.score
+      : null;
 
   const deliverables = Array.isArray(s.deliverables) && s.deliverables.length > 0
     ? s.deliverables
@@ -263,12 +466,14 @@ export function fromBackendSubmission(s) {
     studentId,
     studentName,
     studentEmail,
-    studentAvatar: studentName.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase(),
+    studentAvatar: studentObj?.avatar || (typeof s.studentAvatar === 'string' && /^(https?:\/\/|data:image\/|\/)/i.test(s.studentAvatar) ? s.studentAvatar : ''),
     submittedAt,
     submittedAtFormatted,
-    status: s.status ? status : 'SUBMITTED',
-    evaluationStatus: s.evaluationStatus || evaluationStatus,
-    evaluationId: s.evaluationId || id,
+    status: isApproved ? 'PUBLISHED' : (s.status ? status : 'SUBMITTED'),
+    evaluationStatus: s.evaluationStatus || (isApproved ? 'EVALUATED' : evaluationStatus),
+    evaluationId: resolvedEvalId,
+    evaluation: normalizedEval || undefined,
+    score: resolvedScore,
     deliverables,
     studentNotes: s.additionalNotes || s.researchNotes || s.studentNotes || '',
     figmaUrl: s.figmaUrl || '',
@@ -279,9 +484,11 @@ export function fromBackendSubmission(s) {
     persona: s.persona || '',
     userFlow: s.userFlow || '',
     additionalNotes: s.additionalNotes || '',
-    courseTitle: s.courseTitle || 'UI/UX Design Studio Apprenticeship',
-    unitTitle: s.unitTitle || 'Unit 4: High-Fidelity Prototyping',
-    reviewer: s.reviewer || 'Rohan Mehta'
+    alternativeEvidence: s.alternativeEvidence || null,
+    courseTitle: assignmentObj?.courseTitle || s.courseTitle || 'UI/UX Product Design',
+    unitId: assignmentObj?.unitId || s.unitId || 'unit-4',
+    unitTitle: assignmentObj?.unitTitle || s.unitTitle || getCanonicalUnitMeta(assignmentObj?.unitId || s.unitId || 'unit-4').unitTitle,
+    reviewer: s.reviewer || normalizedEval?.reviewer || 'Facilitator'
   };
 }
 
@@ -332,22 +539,28 @@ export function fromBackendRubric(r) {
   const id = r._id || r.id;
   const totalMarks = Number(r.totalMarks ?? 20);
   const totalWeightage = Number(r.totalWeightage ?? 100);
+  const assignmentObj = r.assignmentId && typeof r.assignmentId === 'object' ? r.assignmentId : null;
+  const assignmentId = assignmentObj?._id || assignmentObj?.id || r.assignmentId || null;
+  const assignmentTitle = assignmentObj?.title || r.assignmentTitle || (assignmentId ? 'Linked Assignment' : 'Reusable Library Rubric');
 
   return {
     ...r,
     id,
     _id: id,
-    assignmentId: r.assignmentId?._id || r.assignmentId,
+    title: r.title || r.name || (assignmentObj?.title ? `${assignmentObj.title} Rubric` : 'Evaluation Rubric'),
+    description: r.description || '',
+    assignmentId,
+    assignmentTitle,
     totalMarks,
     maxScore: totalMarks,
     totalWeightage,
-    status: r.status || 'PUBLISHED',
+    status: r.status ? String(r.status).toUpperCase() : 'PUBLISHED',
     criteria: Array.isArray(r.criteria)
       ? r.criteria.map((c, idx) => {
           const maxMarks = Number(c.maxMarks ?? c.marks ?? 5);
           const weightageVal = c.weightage !== undefined
             ? Number(c.weightage)
-            : (c.weight ? Number(String(c.weight).replace('%', '')) : Math.round((maxMarks / totalMarks) * 100));
+            : (c.weight ? Number(String(c.weight).replace('%', '')) : Math.round((maxMarks / (totalMarks || 1)) * 100));
           const weight = `${weightageVal}%`;
 
           return {
@@ -388,7 +601,22 @@ export function toBackendRubric(r) {
       })
     : [];
 
-  return { criteria };
+  const payload = {
+    criteria,
+    status: r.status || 'PUBLISHED',
+  };
+
+  if (r.title !== undefined || r.name !== undefined) {
+    payload.title = String(r.title ?? r.name ?? '').trim();
+  }
+  if (r.description !== undefined) {
+    payload.description = String(r.description || '').trim();
+  }
+  if (isValidMongoId(r.assignmentId)) {
+    payload.assignmentId = r.assignmentId;
+  }
+
+  return payload;
 }
 
 export function mapBackendEvaluationStatus(status) {
@@ -418,10 +646,10 @@ export function fromBackendEvaluation(raw, { forStudent = false } = {}) {
   // Final facilitator marks are the authorized score. Students only see approved final marks.
   const score = isApproved
     ? (e.finalMarks ?? e.facilitatorMarks ?? 0)
-    : (forStudent ? 0 : (e.facilitatorMarks ?? e.aiSuggestedMarks ?? 0));
+    : (forStudent ? 0 : (e.facilitatorMarks ?? e.aiSuggestedMarks ?? null));
 
   const maxScore = Number(e.assignmentId?.totalMarks || 20);
-  const percentage = maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
+  const percentage = score !== null && maxScore > 0 ? Math.round((score / maxScore) * 100) : 0;
 
   const status = mapBackendEvaluationStatus(e.status);
 
@@ -430,9 +658,14 @@ export function fromBackendEvaluation(raw, { forStudent = false } = {}) {
         id: cr.criterionId || cr._id || `crit-${idx + 1}`,
         title: cr.criterionName || `Criterion ${idx + 1}`,
         name: cr.criterionName || `Criterion ${idx + 1}`,
-        score: cr.awardedMarks ?? 0,
+        assessable: cr.assessable !== false && cr.awardedMarks !== null && cr.awardedMarks !== undefined,
+        score: cr.awardedMarks ?? null,
         maxScore: cr.maxMarks ?? 5,
         status: cr.automatedStatus || 'PASS',
+        requiredEvidence: cr.requiredEvidence || '',
+        availableEvidence: cr.availableEvidence || '',
+        evidenceRefs: Array.isArray(cr.evidenceRefs) ? cr.evidenceRefs : [],
+        confidence: cr.confidence || '',
         feedback: cr.facilitatorComment || (forStudent ? '' : cr.automatedNotes) || '',
         evidence: {
           available: Boolean(cr.automatedNotes),
@@ -442,23 +675,27 @@ export function fromBackendEvaluation(raw, { forStudent = false } = {}) {
       }))
     : [];
 
+  const parsedComments = parseStructuredFacilitatorComments(e.facilitatorComments || '');
+  const strengthsList = !forStudent && Array.isArray(e.aiFeedback?.strengths) && e.aiFeedback.strengths.length > 0
+    ? e.aiFeedback.strengths
+    : parsedComments.strengths
+    ? parsedComments.strengths.split(/\n+/).map(s => s.trim()).filter(Boolean)
+    : [];
+  const improvementsList = !forStudent && Array.isArray(e.aiFeedback?.improvements) && e.aiFeedback.improvements.length > 0
+    ? e.aiFeedback.improvements
+    : parsedComments.growthAreas
+    ? parsedComments.growthAreas.split(/\n+/).map(s => s.trim()).filter(Boolean)
+    : [];
+
   const feedbackSections = {
-    generalFeedback: e.facilitatorComments || 'Well executed deliverable meeting project criteria.',
-    facilitatorComments: e.facilitatorComments || 'Well executed deliverable meeting project criteria.',
-    strengths: e.aiFeedback?.strengths?.join('\n') || 'Clear hierarchy and component structure.',
-    growthAreas: e.aiFeedback?.improvements?.join('\n') || e.aiFeedback?.missingRequirements?.join('\n') || 'Review edge cases in responsive viewports.',
-    whatWentWell: Array.isArray(e.aiFeedback?.strengths) && e.aiFeedback.strengths.length > 0
-      ? e.aiFeedback.strengths
-      : ['Clear deliverable structure and alignment with guidelines.'],
-    whatNeedsImprovement: Array.isArray(e.aiFeedback?.improvements) && e.aiFeedback.improvements.length > 0
-      ? e.aiFeedback.improvements
-      : (Array.isArray(e.aiFeedback?.missingRequirements) && e.aiFeedback.missingRequirements.length > 0
-          ? e.aiFeedback.missingRequirements
-          : ['Continue refining component edge-case handling.']),
-    whyItMatters: 'Consistency across states and screen sizes reinforces user trust and production readiness.',
-    suggestedImprovements: Array.isArray(e.aiFeedback?.improvements) && e.aiFeedback.improvements.length > 0
-      ? e.aiFeedback.improvements
-      : ['Add explicit documentation for edge cases.']
+    generalFeedback: parsedComments.generalFeedback || e.facilitatorComments || '',
+    facilitatorComments: parsedComments.generalFeedback || e.facilitatorComments || '',
+    strengths: parsedComments.strengths || (!forStudent ? e.aiFeedback?.strengths?.join('\n') : '') || '',
+    growthAreas: parsedComments.growthAreas || (!forStudent ? (e.aiFeedback?.improvements?.join('\n') || e.aiFeedback?.missingRequirements?.join('\n')) : '') || '',
+    whatWentWell: strengthsList.length > 0 ? strengthsList : (e.facilitatorComments ? [e.facilitatorComments] : []),
+    whatNeedsImprovement: improvementsList,
+    whyItMatters: 'Criterion-level rubric feedback reflects the design standards for this sprint.',
+    suggestedImprovements: improvementsList
   };
 
   const evaluatedDate = e.reviewedAt || e.updatedAt || e.createdAt;
@@ -469,6 +706,57 @@ export function fromBackendEvaluation(raw, { forStudent = false } = {}) {
         year: 'numeric'
       })
     : 'Recently';
+
+  const hasActiveReEval = !forStudent && Boolean(e.reEvaluation?.isRequested);
+  const hasResolvedReEval =
+    e.reEvaluation?.status === 'COMPLETED' ||
+    (Array.isArray(e.versions) && e.versions.length > 0 && isApproved && !hasActiveReEval);
+
+  const effectiveUiStatus = hasActiveReEval
+    ? 'RE_EVALUATION_REQUESTED'
+    : hasResolvedReEval
+    ? 'RE_EVALUATED'
+    : isApproved
+    ? 'FINALIZED'
+    : (forStudent ? 'IN_REVIEW' : status);
+
+  const mappedVersions = Array.isArray(e.versions)
+    ? e.versions.map((v, vIdx) => {
+        const vCriteria = Array.isArray(v.criteriaResults) ? v.criteriaResults : [];
+        const vDate = v.reviewedAt || v.updatedAt || v.createdAt;
+        return {
+          versionNumber: v.versionNumber || vIdx + 1,
+          score: v.finalMarks ?? 0,
+          reviewer: v.reviewedBy?.name || 'Facilitator',
+          evaluatedAt: vDate
+            ? new Date(vDate).toLocaleString('en-US', {
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+                hour: 'numeric',
+                minute: '2-digit',
+              })
+            : null,
+          generalFeedback: v.facilitatorComments || '',
+          criteriaBreakdown: vCriteria.map((cr, idx) => ({
+            id: cr.criterionId || cr._id || `crit-${idx + 1}`,
+            name: cr.criterionName || `Criterion ${idx + 1}`,
+            title: cr.criterionName || `Criterion ${idx + 1}`,
+            score: cr.awardedMarks ?? 0,
+            maxScore: cr.maxMarks ?? 10,
+            feedback: cr.facilitatorComment || '',
+          })),
+          criterionScores: vCriteria.reduce((acc, cr) => {
+            acc[cr.criterionId || cr.criterionName] = cr.awardedMarks;
+            return acc;
+          }, {}),
+          criterionFeedback: vCriteria.reduce((acc, cr) => {
+            acc[cr.criterionId || cr.criterionName] = cr.facilitatorComment || '';
+            return acc;
+          }, {}),
+        };
+      })
+    : [];
 
   const baseResult = {
     ...e,
@@ -481,18 +769,20 @@ export function fromBackendEvaluation(raw, { forStudent = false } = {}) {
     maxScore,
     totalScore: score,
     percentage,
-    status: isApproved ? 'FINALIZED' : (forStudent ? 'IN_REVIEW' : status),
-    evaluationStatus: isApproved ? 'FINALIZED' : (forStudent ? 'IN_REVIEW' : status),
-    gradeBadge: percentage >= 85 ? 'Exemplary' : percentage >= 70 ? 'Proficient' : 'Competent',
+    status: effectiveUiStatus,
+    evaluationStatus: effectiveUiStatus,
+    gradeBadge: percentage >= 85 ? 'Exemplary' : percentage >= 70 ? 'Proficient' : 'Needs Revision',
     studentName: e.studentId?.name || 'Student',
     studentEmail: e.studentId?.email || '',
+    studentAvatar: e.studentId?.avatar || '',
+    reviewer: e.reviewedBy?.name || e.facilitatorName || 'Facilitator',
     assignmentTitle: e.assignmentId?.title || 'Studio Deliverable',
-    unitTitle: 'Unit 4: High-Fidelity Prototyping',
-    courseTitle: 'UI/UX Design Studio Apprenticeship',
+    unitTitle: e.assignmentId?.unitTitle || getCanonicalUnitMeta(e.assignmentId?.unitId || 'unit-4').unitTitle,
+    courseTitle: e.assignmentId?.courseTitle || 'UI/UX Product Design',
     facilitator: {
-      name: 'Rohan Mehta',
+      name: e.reviewedBy?.name || e.facilitatorName || 'Facilitator',
       role: 'Lead Facilitator',
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150'
+      avatar: e.reviewedBy?.avatar || ''
     },
     criteriaBreakdown,
     criterionScores: (Array.isArray(e.criteriaResults) ? e.criteriaResults : []).reduce((acc, cr) => {
@@ -508,13 +798,23 @@ export function fromBackendEvaluation(raw, { forStudent = false } = {}) {
     strengths: feedbackSections.strengths,
     growthAreas: feedbackSections.growthAreas,
     evaluatedAt: evaluatedAtFormatted,
+    evaluationDate: evaluatedAtFormatted,
+    finalizedAt: evaluatedAtFormatted,
     reviewedAt: e.reviewedAt,
+    versions: mappedVersions,
+    reEvaluation: e.reEvaluation || null,
   };
 
   // For students, never expose raw AI suggested marks or internal AI prompts
   if (!forStudent) {
     baseResult.aiSuggestedMarks = e.aiSuggestedMarks;
     baseResult.aiFeedback = e.aiFeedback;
+    baseResult.pipelineVersion = e.pipelineVersion || (e.aiFeedback?.coverageSummary ? 2 : 1);
+    baseResult.isLegacyDraft =
+      !isApproved &&
+      Boolean(e.aiFeedback || e.aiSuggestedMarks !== undefined) &&
+      !e.aiFeedback?.coverageSummary &&
+      (e.pipelineVersion || 1) < 2;
   }
 
   return baseResult;
@@ -588,34 +888,6 @@ export function toBackendEvaluation(data = {}, linkedCriteria = [], totalMarks =
   return payload;
 }
 
-/**
- * Adapter helper: Executes an API call and gracefully falls back to local storage/mock data
- * ONLY if the backend is unreachable/offline or endpoints are pending.
- * Real backend business errors (400, 401, 403, 409, 422, 500) are thrown so the UI shows the error!
- */
-async function withFacilitatorFallback(apiCall, mockCall, endpointName = 'Endpoint') {
-  try {
-    const result = await apiCall();
-    if (result !== undefined) {
-      return result && typeof result === 'object' && 'data' in result && result.config ? result.data : result;
-    }
-  } catch (error) {
-    const isNetworkOrOffline = !error.response || error.code === 'ERR_NETWORK' || error.code === 'ECONNABORTED' || error.code === 'ECONNREFUSED';
-    const isPendingBackend = error.response?.status === 404 || error.response?.status === 501;
-
-    if (isNetworkOrOffline || isPendingBackend) {
-      return await mockCall();
-    }
-
-    console.warn(`[Facilitator API] ${endpointName} error ${error.response?.status}:`, error.message);
-    throw error;
-  }
-  return await mockCall();
-}
-
-/**
- * Authentication with Fallback Helper
- */
 function isNetworkError(error) {
   return !error?.response || error.code === 'ERR_NETWORK' || error.code === 'ECONNABORTED' || error.code === 'ECONNREFUSED';
 }
@@ -655,33 +927,38 @@ export const facilitatorApi = {
   },
 
   getProfile: async () => {
-    return withFacilitatorFallback(
-      () => apiClient.get('/auth/me'),
-      () => {
-        const settings = getFacilitatorSettings();
-        return settings.profile || mockFacilitatorUser;
-      },
-      'Get Facilitator Profile'
-    );
+    if (isDemoSession()) {
+      const settings = getFacilitatorSettings();
+      return settings.profile || mockFacilitatorUser;
+    }
+    const res = await apiClient.get('/auth/me', { role: 'facilitator' });
+    const data = unwrapBackendData(res);
+    return data?.user || data || getStoredFacilitatorProfile();
   },
 
   updateProfile: async (profileData) => {
-    return withFacilitatorFallback(
-      () => apiClient.put('/facilitator/profile', profileData),
-      () => {
-        const settings = getFacilitatorSettings();
-        const updatedSettings = {
-          ...settings,
-          profile: {
-            ...settings.profile,
-            ...profileData
-          }
-        };
-        saveFacilitatorSettings(updatedSettings);
-        return updatedSettings.profile;
-      },
-      'Update Facilitator Profile'
-    );
+    if (isDemoSession()) {
+      const settings = getFacilitatorSettings();
+      const updatedSettings = {
+        ...settings,
+        profile: {
+          ...settings.profile,
+          ...profileData
+        }
+      };
+      saveFacilitatorSettings(updatedSettings);
+      return updatedSettings.profile;
+    }
+    const currentSettings = await facilitatorApi.getSettings();
+    const updatedSettings = {
+      ...currentSettings,
+      profile: {
+        ...currentSettings.profile,
+        ...profileData
+      }
+    };
+    await facilitatorApi.saveSettings(updatedSettings);
+    return updatedSettings.profile;
   },
 
   // =========================================================================
@@ -691,60 +968,51 @@ export const facilitatorApi = {
     if (isDemoSession()) {
       return getFacilitatorAssignments();
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.get('/assignments', { role: 'facilitator' });
-        const list = Array.isArray(res.data) ? res.data : [];
-        return list.map(fromBackendAssignment);
-      },
-      () => getFacilitatorAssignments(),
-      'Get Facilitator Assignments'
-    );
+    const res = await apiClient.get('/assignments', { role: 'facilitator' });
+    const raw = unwrapBackendData(res);
+    const list = Array.isArray(raw) ? raw : [];
+    return list.map(fromBackendAssignment);
   },
 
   getAssignment: async (assignmentId) => {
-    if (!isValidMongoId(assignmentId)) {
+    if (isDemoSession()) {
       const assignments = getFacilitatorAssignments();
       return assignments.find(a => a.id === assignmentId) || null;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.get(`/assignments/${assignmentId}`, { role: 'facilitator' });
-        return fromBackendAssignment(res.data);
-      },
-      () => {
-        const assignments = getFacilitatorAssignments();
-        return assignments.find(a => a.id === assignmentId) || null;
-      },
-      'Get Assignment by ID'
-    );
+    if (!isValidMongoId(assignmentId)) {
+      return null;
+    }
+    const res = await apiClient.get(`/assignments/${assignmentId}`, { role: 'facilitator' });
+    return fromBackendAssignment(unwrapBackendData(res));
   },
 
   createAssignment: async (assignmentData) => {
-    return withFacilitatorFallback(
-      async () => {
-        const payload = toBackendAssignment(assignmentData);
-        const res = await apiClient.post('/assignments', payload, { role: 'facilitator' });
-        return fromBackendAssignment(res.data);
-      },
-      () => mockCreateAssignment(assignmentData),
-      'Create Assignment'
-    );
+    if (isDemoSession()) {
+      const created = mockCreateAssignment(assignmentData);
+      notifyFacilitatorDataChanged();
+      return created;
+    }
+    const payload = toBackendAssignment(assignmentData);
+    const res = await apiClient.post('/assignments', payload, { role: 'facilitator' });
+    const created = fromBackendAssignment(unwrapBackendData(res));
+    notifyFacilitatorDataChanged();
+    return created;
   },
 
   updateAssignment: async (id, assignmentData) => {
-    if (!isValidMongoId(id)) {
-      return mockUpdateAssignment(id, assignmentData);
+    if (isDemoSession()) {
+      const updated = mockUpdateAssignment(id, assignmentData);
+      notifyFacilitatorDataChanged();
+      return updated;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const payload = toBackendAssignment(assignmentData);
-        const res = await apiClient.put(`/assignments/${id}`, payload, { role: 'facilitator' });
-        return fromBackendAssignment(res.data);
-      },
-      () => mockUpdateAssignment(id, assignmentData),
-      'Update Assignment'
-    );
+    if (!isValidMongoId(id)) {
+      throw new Error('Invalid assignment ID');
+    }
+    const payload = toBackendAssignment(assignmentData);
+    const res = await apiClient.put(`/assignments/${id}`, payload, { role: 'facilitator' });
+    const updated = fromBackendAssignment(unwrapBackendData(res));
+    notifyFacilitatorDataChanged();
+    return updated;
   },
 
   saveAssignment: async (assignmentData) => {
@@ -755,123 +1023,105 @@ export const facilitatorApi = {
   },
 
   toggleAssignmentStatus: async (assignmentId, nextStatus) => {
-    if (!isValidMongoId(assignmentId)) {
-      return mockToggleAssignmentStatus(assignmentId, nextStatus);
+    if (isDemoSession()) {
+      const updated = mockToggleAssignmentStatus(assignmentId, nextStatus);
+      notifyFacilitatorDataChanged();
+      return updated;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.put(`/assignments/${assignmentId}`, {
-          status: mapFrontendStatusToBackend(nextStatus)
-        }, { role: 'facilitator' });
-        return fromBackendAssignment(res.data);
-      },
-      () => mockToggleAssignmentStatus(assignmentId, nextStatus),
-      'Toggle Assignment Status'
-    );
+    if (!isValidMongoId(assignmentId)) {
+      throw new Error('Invalid assignment ID');
+    }
+    const res = await apiClient.put(`/assignments/${assignmentId}`, {
+      status: mapFrontendStatusToBackend(nextStatus)
+    }, { role: 'facilitator' });
+    const updated = fromBackendAssignment(unwrapBackendData(res));
+    notifyFacilitatorDataChanged();
+    return updated;
   },
 
   deleteAssignment: async (assignmentId) => {
-    if (!isValidMongoId(assignmentId)) {
-      return mockDeleteAssignment(assignmentId);
+    if (isDemoSession()) {
+      const out = mockDeleteAssignment(assignmentId);
+      notifyFacilitatorDataChanged();
+      return out;
     }
-    return withFacilitatorFallback(
-      () => apiClient.delete(`/assignments/${assignmentId}`, { role: 'facilitator' }),
-      () => mockDeleteAssignment(assignmentId),
-      'Delete Assignment'
-    );
+    if (!isValidMongoId(assignmentId)) {
+      throw new Error('Invalid assignment ID');
+    }
+    const res = await apiClient.delete(`/assignments/${assignmentId}`, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
   },
 
   getCourses: async () => {
-    return withFacilitatorFallback(
-      () => apiClient.get('/courses'),
-      () => mockFacilitatorCourses,
-      'Get Courses'
-    );
+    if (isDemoSession()) {
+      return CANONICAL_COURSES;
+    }
+    const res = await apiClient.get('/curriculum/courses', { role: 'facilitator' });
+    const data = unwrapBackendData(res);
+    return Array.isArray(data) ? data : CANONICAL_COURSES;
   },
 
   // =========================================================================
-  // 3. RUBRICS (Real backend: /api/assignments/:assignmentId/rubric)
+  // 3. RUBRICS (Real backend: /api/rubrics and /api/assignments/:assignmentId/rubric)
   // =========================================================================
   getRubrics: async () => {
     if (isDemoSession()) {
       return getFacilitatorRubrics();
     }
-    return withFacilitatorFallback(
-      async () => {
-        const asgRes = await apiClient.get('/assignments', { role: 'facilitator' });
-        const assignments = Array.isArray(asgRes.data) ? asgRes.data : [];
-        if (assignments.length === 0) return [];
-
-        const rubrics = await Promise.all(
-          assignments.map(async (asg) => {
-            const asgId = asg._id || asg.id;
-            if (!isValidMongoId(asgId)) return null;
-            try {
-              const rRes = await apiClient.get(`/assignments/${asgId}/rubric`, { role: 'facilitator' });
-              return fromBackendRubric({ ...rRes.data, assignmentId: asg });
-            } catch {
-              return null;
-            }
-          })
-        );
-        const valid = rubrics.filter(Boolean);
-        return valid.length > 0 ? valid : getFacilitatorRubrics();
-      },
-      () => getFacilitatorRubrics(),
-      'Get Facilitator Rubrics'
-    );
+    const res = await apiClient.get('/rubrics', { role: 'facilitator' });
+    const raw = unwrapBackendData(res);
+    const list = Array.isArray(raw) ? raw : [];
+    return list.map(fromBackendRubric);
   },
 
   getRubric: async (rubricOrAssignmentId) => {
-    if (!isValidMongoId(rubricOrAssignmentId)) {
+    if (isDemoSession()) {
       const rubrics = getFacilitatorRubrics();
       return rubrics.find(r => r.id === rubricOrAssignmentId || r.assignmentId === rubricOrAssignmentId) || null;
     }
-    return withFacilitatorFallback(
-      async () => {
+    if (!isValidMongoId(rubricOrAssignmentId)) {
+      return null;
+    }
+    try {
+      const res = await apiClient.get(`/rubrics/${rubricOrAssignmentId}`, { role: 'facilitator' });
+      return fromBackendRubric(unwrapBackendData(res));
+    } catch (err) {
+      if (err?.response?.status === 404) {
         const res = await apiClient.get(`/assignments/${rubricOrAssignmentId}/rubric`, { role: 'facilitator' });
-        return fromBackendRubric(res.data);
-      },
-      () => {
-        const rubrics = getFacilitatorRubrics();
-        return rubrics.find(r => r.id === rubricOrAssignmentId || r.assignmentId === rubricOrAssignmentId) || null;
-      },
-      'Get Rubric by ID'
-    );
+        return fromBackendRubric(unwrapBackendData(res));
+      }
+      throw err;
+    }
   },
 
   createRubric: async (rubricData) => {
-    const asgId = rubricData.assignmentId;
-    if (!isValidMongoId(asgId)) {
-      return mockCreateRubric(rubricData);
+    if (isDemoSession()) {
+      const created = mockCreateRubric(rubricData);
+      notifyFacilitatorDataChanged();
+      return created;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const payload = toBackendRubric(rubricData);
-        const asgId = rubricData.assignmentId;
-        const res = await apiClient.post(`/assignments/${asgId}/rubric`, payload, { role: 'facilitator' });
-        return fromBackendRubric(res.data);
-      },
-      () => mockCreateRubric(rubricData),
-      'Create Rubric'
-    );
+    const payload = toBackendRubric(rubricData);
+    const res = await apiClient.post('/rubrics', payload, { role: 'facilitator' });
+    const created = fromBackendRubric(unwrapBackendData(res));
+    notifyFacilitatorDataChanged();
+    return created;
   },
 
   updateRubric: async (id, rubricData) => {
-    const asgId = rubricData.assignmentId || id;
-    if (!isValidMongoId(asgId)) {
-      return mockUpdateRubric(id, rubricData);
+    if (isDemoSession()) {
+      const updated = mockUpdateRubric(id, rubricData);
+      notifyFacilitatorDataChanged();
+      return updated;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const payload = toBackendRubric(rubricData);
-        const asgId = rubricData.assignmentId || id;
-        const res = await apiClient.put(`/assignments/${asgId}/rubric`, payload, { role: 'facilitator' });
-        return fromBackendRubric(res.data);
-      },
-      () => mockUpdateRubric(id, rubricData),
-      'Update Rubric'
-    );
+    if (!isValidMongoId(id)) {
+      throw new Error('Invalid rubric ID');
+    }
+    const payload = toBackendRubric(rubricData);
+    const res = await apiClient.put(`/rubrics/${id}`, payload, { role: 'facilitator' });
+    const updated = fromBackendRubric(unwrapBackendData(res));
+    notifyFacilitatorDataChanged();
+    return updated;
   },
 
   saveRubric: async (rubricData) => {
@@ -882,25 +1132,32 @@ export const facilitatorApi = {
   },
 
   toggleRubricStatus: async (rubricId, nextStatus) => {
-    if (!isValidMongoId(rubricId)) {
-      return mockToggleRubricStatus(rubricId, nextStatus);
+    if (isDemoSession()) {
+      const updated = mockToggleRubricStatus(rubricId, nextStatus);
+      notifyFacilitatorDataChanged();
+      return updated;
     }
-    return withFacilitatorFallback(
-      () => apiClient.patch(`/assignments/${rubricId}/rubric/status`, { status: nextStatus }, { role: 'facilitator' }),
-      () => mockToggleRubricStatus(rubricId, nextStatus),
-      'Toggle Rubric Status'
-    );
+    if (!isValidMongoId(rubricId)) {
+      throw new Error('Invalid rubric ID');
+    }
+    const res = await apiClient.patch(`/rubrics/${rubricId}/status`, { status: nextStatus }, { role: 'facilitator' });
+    const updated = fromBackendRubric(unwrapBackendData(res));
+    notifyFacilitatorDataChanged();
+    return updated;
   },
 
   deleteRubric: async (rubricOrAssignmentId) => {
-    if (!isValidMongoId(rubricOrAssignmentId)) {
-      return mockDeleteRubric(rubricOrAssignmentId);
+    if (isDemoSession()) {
+      const out = mockDeleteRubric(rubricOrAssignmentId);
+      notifyFacilitatorDataChanged();
+      return out;
     }
-    return withFacilitatorFallback(
-      () => apiClient.delete(`/assignments/${rubricOrAssignmentId}/rubric`, { role: 'facilitator' }),
-      () => mockDeleteRubric(rubricOrAssignmentId),
-      'Delete Rubric'
-    );
+    if (!isValidMongoId(rubricOrAssignmentId)) {
+      throw new Error('Invalid rubric ID');
+    }
+    const res = await apiClient.delete(`/rubrics/${rubricOrAssignmentId}`, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
   },
 
   // =========================================================================
@@ -918,91 +1175,108 @@ export const facilitatorApi = {
       return subs;
     }
 
-    if (params.assignmentId && params.assignmentId !== 'ALL' && !isValidMongoId(params.assignmentId)) {
-      return [];
+    if (params.assignmentId && params.assignmentId !== 'ALL') {
+      if (!isValidMongoId(params.assignmentId)) {
+        return [];
+      }
+      const res = await apiClient.get(`/assignments/${params.assignmentId}/submissions`, { role: 'facilitator' });
+      const raw = unwrapBackendData(res);
+      const list = Array.isArray(raw) ? raw : [];
+      return deduplicateClientSubmissions(list.map(fromBackendSubmission));
     }
 
-    return withFacilitatorFallback(
-      async () => {
-        // Direct assignment query
-        if (params.assignmentId && params.assignmentId !== 'ALL') {
-          const res = await apiClient.get(`/assignments/${params.assignmentId}/submissions`, { role: 'facilitator' });
-          const list = Array.isArray(res.data) ? res.data : [];
-          return list.map(fromBackendSubmission);
-        }
+    // Real-backend mode: retrieve facilitator's assignments then their submissions
+    const asgRes = await apiClient.get('/assignments', { role: 'facilitator' });
+    const rawAsgs = unwrapBackendData(asgRes);
+    const assignments = Array.isArray(rawAsgs) ? rawAsgs : [];
+    if (assignments.length === 0) return [];
 
-        // Global aggregation: retrieve facilitator's assignments then their submissions
-        const asgRes = await apiClient.get('/assignments', { role: 'facilitator' });
-        const assignments = Array.isArray(asgRes.data) ? asgRes.data : [];
-        if (assignments.length === 0) return [];
-
-        const batches = await Promise.all(
-          assignments.map(async (asg) => {
-            const asgId = asg._id || asg.id;
-            if (!isValidMongoId(asgId)) return [];
-            try {
-              const res = await apiClient.get(`/assignments/${asgId}/submissions`, { role: 'facilitator' });
-              const list = Array.isArray(res.data) ? res.data : [];
-              return list.map(s => fromBackendSubmission({ ...s, assignmentId: asg }));
-            } catch {
-              return [];
-            }
-          })
-        );
-        const flattened = batches.flat();
-        if (params.status && params.status !== 'ALL') {
-          return flattened.filter(s => s.evaluationStatus === params.status);
+    const batches = await Promise.all(
+      assignments.map(async (asg) => {
+        const asgId = asg._id || asg.id;
+        if (!isValidMongoId(asgId)) return [];
+        try {
+          const res = await apiClient.get(`/assignments/${asgId}/submissions`, { role: 'facilitator' });
+          const rawSubs = unwrapBackendData(res);
+          const list = Array.isArray(rawSubs) ? rawSubs : [];
+          return list.map(s => fromBackendSubmission({ ...s, assignmentId: asg }));
+        } catch (err) {
+          if (err?.response?.status === 404) return [];
+          throw err;
         }
-        return flattened;
-      },
-      () => {
-        let subs = getFacilitatorSubmissions();
-        if (params.assignmentId && params.assignmentId !== 'ALL') {
-          subs = subs.filter(s => s.assignmentId === params.assignmentId);
-        }
-        if (params.status && params.status !== 'ALL') {
-          subs = subs.filter(s => s.evaluationStatus === params.status);
-        }
-        return subs;
-      },
-      'Get Facilitator Submissions'
+      })
     );
+    const flattened = deduplicateClientSubmissions(batches.flat());
+    if (params.status && params.status !== 'ALL') {
+      return flattened.filter(s => s.evaluationStatus === params.status);
+    }
+    return flattened;
   },
 
   getSubmission: async (submissionId) => {
-    if (!isValidMongoId(submissionId)) {
+    if (isDemoSession()) {
       const subs = getFacilitatorSubmissions();
       return subs.find(s => s.id === submissionId) || null;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.get(`/submissions/${submissionId}`, { role: 'facilitator' });
-        return fromBackendSubmission(res.data);
-      },
-      () => {
-        const subs = getFacilitatorSubmissions();
-        return subs.find(s => s.id === submissionId) || null;
-      },
-      'Get Submission by ID'
-    );
+    if (!isValidMongoId(submissionId)) {
+      return null;
+    }
+    const res = await apiClient.get(`/submissions/${submissionId}`, { role: 'facilitator' });
+    return fromBackendSubmission(unwrapBackendData(res));
   },
 
   returnSubmission: async (submissionId, reason) => {
-    if (!isValidMongoId(submissionId)) {
-      return mockReturnSubmission(submissionId, reason);
+    if (isDemoSession()) {
+      const out = mockReturnSubmission(submissionId, reason);
+      notifyFacilitatorDataChanged();
+      return out;
     }
-    return withFacilitatorFallback(
-      () => apiClient.post(`/submissions/${submissionId}/return`, { reason }, { role: 'facilitator' }),
-      () => mockReturnSubmission(submissionId, reason),
-      'Return Submission for Revision'
+    if (!isValidMongoId(submissionId)) {
+      throw new Error('Invalid submission ID');
+    }
+    const res = await apiClient.post(`/submissions/${submissionId}/return`, { reason }, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
+  },
+
+  uploadAlternativeEvidence: async (submissionId, file) => {
+    if (isDemoSession()) {
+      throw new Error('Alternative evidence upload requires a live backend session');
+    }
+    if (!isValidMongoId(submissionId)) {
+      throw new Error('Invalid submission ID');
+    }
+    if (!file) {
+      throw new Error('Please choose a .zip or .json Figma plugin evidence package');
+    }
+
+    const buffer = await file.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    const base64Data = btoa(binary);
+
+    const res = await apiClient.post(
+      `/submissions/${submissionId}/alternative-evidence`,
+      {
+        fileName: file.name,
+        contentType: file.type || 'application/octet-stream',
+        base64Data,
+      },
+      { role: 'facilitator', timeout: 60000 }
     );
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
   },
 
   // =========================================================================
   // 5. EVALUATIONS (Real backend: POST /submissions/:id/ai-draft, POST /submissions/:id/evaluation, GET /submissions/:id/evaluation, PUT /evaluations/:id)
   // =========================================================================
-  generateAiDraft: async (submissionId) => {
-    if (!isValidMongoId(submissionId)) {
+  generateAiDraft: async (submissionId, options = {}) => {
+    if (isDemoSession()) {
       return {
         aiSuggestedMarks: 17,
         score: 17,
@@ -1023,56 +1297,39 @@ export const facilitatorApi = {
         criteriaBreakdown: []
       };
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.post(`/submissions/${submissionId}/ai-draft`, {}, { role: 'facilitator' });
-        return fromBackendEvaluation(res.data);
+    if (!isValidMongoId(submissionId)) {
+      throw new Error('Invalid submission ID');
+    }
+    const res = await apiClient.post(
+      `/submissions/${submissionId}/ai-draft`,
+      {
+        preferUploadedEvidence: Boolean(options?.preferUploadedEvidence),
+        forceRefresh: Boolean(options?.forceRefresh),
       },
-      () => {
-        return {
-          aiSuggestedMarks: 17,
-          score: 17,
-          aiFeedback: {
-            strengths: [
-              'Clear interactive workflow with proper Figma layout hierarchy',
-              'Thorough mapping of user decision paths and interaction branches',
-              'Strong visual hierarchy and consistent spacing'
-            ],
-            missingRequirements: [
-              'Further explore edge cases and accessibility contrast ratios (WCAG AAA)'
-            ],
-            improvements: [
-              'Include annotated states for hover, error, and empty views in primary wireframes'
-            ],
-            criterionObservations: []
-          },
-          criteriaBreakdown: []
-        };
-      },
-      'Generate AI Advisory Pre-Review'
+      { role: 'facilitator', timeout: 90000 }
     );
+    return fromBackendEvaluation(unwrapBackendData(res));
   },
 
   getSubmissionEvaluation: async (submissionId) => {
-    if (!isValidMongoId(submissionId)) {
+    if (isDemoSession()) {
       const evals = getFacilitatorEvaluations();
       return evals.find(e => e.submissionId === submissionId) || null;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
-        return fromBackendEvaluation(res.data);
-      },
-      () => {
-        const evals = getFacilitatorEvaluations();
-        return evals.find(e => e.submissionId === submissionId) || null;
-      },
-      'Get Submission Evaluation'
-    );
+    if (!isValidMongoId(submissionId)) {
+      return null;
+    }
+    try {
+      const res = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
+      return fromBackendEvaluation(unwrapBackendData(res));
+    } catch (err) {
+      if (err?.response?.status === 404) return null;
+      throw err;
+    }
   },
 
   saveEvaluationDraft: async (submissionId, draftData = {}) => {
-    if (!isValidMongoId(submissionId)) {
+    if (isDemoSession()) {
       const submissions = getFacilitatorSubmissions();
       const index = submissions.findIndex(s => s.id === submissionId);
       if (index === -1) return null;
@@ -1087,122 +1344,135 @@ export const facilitatorApi = {
       };
       submissions[index] = updated;
       saveFacilitatorSubmissions(submissions);
+      notifyFacilitatorDataChanged();
       return updated;
     }
-    return withFacilitatorFallback(
-      async () => {
-        let existingId = null;
-        try {
-          const checkRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
-          if (checkRes.data?._id || checkRes.data?.id) {
-            existingId = checkRes.data._id || checkRes.data.id;
-          }
-        } catch {
-          existingId = null;
-        }
+    if (!isValidMongoId(submissionId)) {
+      throw new Error('Invalid submission ID');
+    }
 
-        let criteria = draftData.criteria || [];
-        if (criteria.length === 0) {
-          try {
-            const checkSub = await apiClient.get(`/submissions/${submissionId}`, { role: 'facilitator' });
-            const asgId = checkSub.data?.assignmentId?._id || checkSub.data?.assignmentId;
-            if (asgId && isValidMongoId(asgId)) {
-              const rRes = await apiClient.get(`/assignments/${asgId}/rubric`, { role: 'facilitator' });
-              if (rRes.data?.criteria) criteria = rRes.data.criteria;
-            }
-          } catch {}
-        }
-        const payload = toBackendEvaluation(draftData, criteria, draftData.maxScore || 20, false);
+    let existingId = null;
+    try {
+      const checkRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
+      const checkData = unwrapBackendData(checkRes);
+      if (checkData?._id || checkData?.id) {
+        existingId = checkData._id || checkData.id;
+      }
+    } catch {
+      existingId = null;
+    }
 
-        let res;
-        if (existingId) {
-          res = await apiClient.put(`/evaluations/${existingId}`, payload, { role: 'facilitator' });
+    let criteria = draftData.criteria || [];
+    if (criteria.length === 0) {
+      try {
+        const checkSub = await apiClient.get(`/submissions/${submissionId}`, { role: 'facilitator' });
+        const subData = unwrapBackendData(checkSub);
+        const asgId = subData?.assignmentId?._id || subData?.assignmentId;
+        if (asgId && isValidMongoId(asgId)) {
+          const rRes = await apiClient.get(`/assignments/${asgId}/rubric`, { role: 'facilitator' });
+          const rData = unwrapBackendData(rRes);
+          if (rData?.criteria) criteria = rData.criteria;
+        }
+      } catch {
+        // criteria fallback handled by toBackendEvaluation
+      }
+    }
+    const payload = toBackendEvaluation(draftData, criteria, draftData.maxScore || 20, false);
+
+    let res;
+    if (existingId) {
+      res = await apiClient.put(`/evaluations/${existingId}`, payload, { role: 'facilitator' });
+    } else {
+      try {
+        res = await apiClient.post(`/submissions/${submissionId}/evaluation`, payload, { role: 'facilitator' });
+      } catch (postErr) {
+        if (postErr.response?.status === 409) {
+          const fetchRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
+          const fetchData = unwrapBackendData(fetchRes);
+          const foundId = fetchData?._id || fetchData?.id;
+          res = await apiClient.put(`/evaluations/${foundId}`, payload, { role: 'facilitator' });
         } else {
-          try {
-            res = await apiClient.post(`/submissions/${submissionId}/evaluation`, payload, { role: 'facilitator' });
-          } catch (postErr) {
-            if (postErr.response?.status === 409) {
-              const fetchRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
-              const foundId = fetchRes.data?._id || fetchRes.data?.id;
-              res = await apiClient.put(`/evaluations/${foundId}`, payload, { role: 'facilitator' });
-            } else {
-              throw postErr;
-            }
-          }
+          throw postErr;
         }
-        return fromBackendEvaluation(res.data);
-      },
-      () => {
-        const submissions = getFacilitatorSubmissions();
-        const index = submissions.findIndex(s => s.id === submissionId);
-        if (index === -1) return null;
-        const updated = {
-          ...submissions[index],
-          evaluationStatus: 'IN_REVIEW',
-          evaluation: {
-            ...(submissions[index].evaluation || {}),
-            ...draftData,
-            status: 'IN_REVIEW'
-          }
-        };
-        submissions[index] = updated;
-        saveFacilitatorSubmissions(submissions);
-        return updated;
-      },
-      'Save Evaluation Draft'
-    );
+      }
+    }
+    notifyFacilitatorDataChanged();
+    const savedEval = fromBackendEvaluation(unwrapBackendData(res));
+    return {
+      ...savedEval,
+      submissionId,
+      evaluationId: savedEval.id,
+      evaluationStatus: 'IN_REVIEW',
+      evaluation: savedEval
+    };
   },
 
   finalizeEvaluation: async (submissionId, evaluationData = {}) => {
-    if (!isValidMongoId(submissionId)) {
-      return mockFinalizeEvaluation(submissionId, evaluationData);
+    if (isDemoSession()) {
+      const out = mockFinalizeEvaluation(submissionId, evaluationData);
+      notifyFacilitatorDataChanged();
+      return out;
     }
-    return withFacilitatorFallback(
-      async () => {
-        let existingId = null;
-        try {
-          const checkRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
-          if (checkRes.data?._id || checkRes.data?.id) {
-            existingId = checkRes.data._id || checkRes.data.id;
-          }
-        } catch {
-          existingId = null;
-        }
+    if (!isValidMongoId(submissionId)) {
+      throw new Error('Invalid submission ID');
+    }
 
-        let criteria = evaluationData.criteria || [];
-        if (criteria.length === 0) {
-          try {
-            const checkSub = await apiClient.get(`/submissions/${submissionId}`, { role: 'facilitator' });
-            const asgId = checkSub.data?.assignmentId?._id || checkSub.data?.assignmentId;
-            if (asgId && isValidMongoId(asgId)) {
-              const rRes = await apiClient.get(`/assignments/${asgId}/rubric`, { role: 'facilitator' });
-              if (rRes.data?.criteria) criteria = rRes.data.criteria;
-            }
-          } catch {}
-        }
-        const payload = toBackendEvaluation(evaluationData, criteria, evaluationData.maxScore || 20, true);
+    let existingId = null;
+    try {
+      const checkRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
+      const checkData = unwrapBackendData(checkRes);
+      if (checkData?._id || checkData?.id) {
+        existingId = checkData._id || checkData.id;
+      }
+    } catch {
+      existingId = null;
+    }
 
-        let res;
-        if (existingId) {
-          res = await apiClient.put(`/evaluations/${existingId}`, payload, { role: 'facilitator' });
+    let criteria = evaluationData.criteria || [];
+    if (criteria.length === 0) {
+      try {
+        const checkSub = await apiClient.get(`/submissions/${submissionId}`, { role: 'facilitator' });
+        const subData = unwrapBackendData(checkSub);
+        const asgId = subData?.assignmentId?._id || subData?.assignmentId;
+        if (asgId && isValidMongoId(asgId)) {
+          const rRes = await apiClient.get(`/assignments/${asgId}/rubric`, { role: 'facilitator' });
+          const rData = unwrapBackendData(rRes);
+          if (rData?.criteria) criteria = rData.criteria;
+        }
+      } catch {
+        // criteria fallback handled by toBackendEvaluation
+      }
+    }
+    const payload = toBackendEvaluation(evaluationData, criteria, evaluationData.maxScore || 20, true);
+
+    let res;
+    if (existingId) {
+      res = await apiClient.put(`/evaluations/${existingId}`, payload, { role: 'facilitator' });
+    } else {
+      try {
+        res = await apiClient.post(`/submissions/${submissionId}/evaluation`, payload, { role: 'facilitator' });
+      } catch (postErr) {
+        if (postErr.response?.status === 409) {
+          const fetchRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
+          const fetchData = unwrapBackendData(fetchRes);
+          const foundId = fetchData?._id || fetchData?.id;
+          res = await apiClient.put(`/evaluations/${foundId}`, payload, { role: 'facilitator' });
         } else {
-          try {
-            res = await apiClient.post(`/submissions/${submissionId}/evaluation`, payload, { role: 'facilitator' });
-          } catch (postErr) {
-            if (postErr.response?.status === 409) {
-              const fetchRes = await apiClient.get(`/submissions/${submissionId}/evaluation`, { role: 'facilitator' });
-              const foundId = fetchRes.data?._id || fetchRes.data?.id;
-              res = await apiClient.put(`/evaluations/${foundId}`, payload, { role: 'facilitator' });
-            } else {
-              throw postErr;
-            }
-          }
+          throw postErr;
         }
-        return fromBackendEvaluation(res.data);
-      },
-      () => mockFinalizeEvaluation(submissionId, evaluationData),
-      'Finalize Evaluation'
-    );
+      }
+    }
+    notifyFacilitatorDataChanged();
+    const savedEval = fromBackendEvaluation(unwrapBackendData(res));
+    return {
+      ...savedEval,
+      submissionId,
+      evaluationId: savedEval.id,
+      status: 'PUBLISHED',
+      evaluationStatus: 'EVALUATED',
+      score: savedEval.score,
+      evaluation: savedEval
+    };
   },
 
   getEvaluations: async (params = {}) => {
@@ -1216,204 +1486,298 @@ export const facilitatorApi = {
       }
       return evals;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const asgRes = await apiClient.get('/assignments', { role: 'facilitator' });
-        const assignments = Array.isArray(asgRes.data) ? asgRes.data : [];
-        if (assignments.length === 0) return [];
 
-        const evalsList = [];
-        for (const asg of assignments) {
-          const asgId = asg._id || asg.id;
-          if (!isValidMongoId(asgId)) continue;
-          try {
-            const subRes = await apiClient.get(`/assignments/${asgId}/submissions`, { role: 'facilitator' });
-            const subs = Array.isArray(subRes.data) ? subRes.data : [];
-            for (const sub of subs) {
-              const subId = sub._id || sub.id;
-              if (!isValidMongoId(subId)) continue;
-              try {
-                const evRes = await apiClient.get(`/submissions/${subId}/evaluation`, { role: 'facilitator' });
-                if (evRes.data) {
-                  evalsList.push(fromBackendEvaluation({
-                    ...evRes.data,
-                    assignmentId: asg,
-                    studentId: sub.studentId
-                  }));
-                }
-              } catch {
-                // Evaluation does not exist yet for this submission
-              }
-            }
-          } catch {
-            // Submissions query error
+    const asgRes = await apiClient.get('/assignments', { role: 'facilitator' });
+    const rawAsgs = unwrapBackendData(asgRes);
+    const assignments = Array.isArray(rawAsgs) ? rawAsgs : [];
+    if (assignments.length === 0) return [];
+
+    const evalsList = [];
+    for (const asg of assignments) {
+      const asgId = asg._id || asg.id;
+      if (!isValidMongoId(asgId)) continue;
+      let subs = [];
+      try {
+        const subRes = await apiClient.get(`/assignments/${asgId}/submissions`, { role: 'facilitator' });
+        const rawSubs = unwrapBackendData(subRes);
+        subs = Array.isArray(rawSubs) ? rawSubs : [];
+      } catch (err) {
+        if (err?.response?.status === 404) continue;
+        throw err;
+      }
+
+      for (const sub of subs) {
+        const subId = sub._id || sub.id;
+        if (!isValidMongoId(subId)) continue;
+        try {
+          const evRes = await apiClient.get(`/submissions/${subId}/evaluation`, { role: 'facilitator' });
+          const evData = unwrapBackendData(evRes);
+          if (evData) {
+            evalsList.push(fromBackendEvaluation({
+              ...evData,
+              assignmentId: asg,
+              studentId: sub.studentId
+            }));
           }
+        } catch (err) {
+          if (err?.response?.status === 404) continue;
+          throw err;
         }
+      }
+    }
 
-        if (evalsList.length === 0) {
-          return getFacilitatorEvaluations();
-        }
-
-        let evals = evalsList;
-        if (params.assignmentId && params.assignmentId !== 'ALL') {
-          evals = evals.filter(e => e.assignmentId === params.assignmentId);
-        }
-        if (params.status && params.status !== 'ALL') {
-          evals = evals.filter(e => e.status === params.status);
-        }
-        return evals;
-      },
-      () => {
-        let evals = getFacilitatorEvaluations();
-        if (params.assignmentId && params.assignmentId !== 'ALL') {
-          evals = evals.filter(e => e.assignmentId === params.assignmentId);
-        }
-        if (params.status && params.status !== 'ALL') {
-          evals = evals.filter(e => e.status === params.status);
-        }
-        return evals;
-      },
-      'Get Facilitator Evaluations'
-    );
+    let evals = evalsList;
+    if (params.assignmentId && params.assignmentId !== 'ALL') {
+      evals = evals.filter(e => e.assignmentId === params.assignmentId);
+    }
+    if (params.status && params.status !== 'ALL') {
+      evals = evals.filter(e => e.status === params.status);
+    }
+    return evals;
   },
 
   getEvaluation: async (evaluationId) => {
-    if (!isValidMongoId(evaluationId)) {
+    if (isDemoSession()) {
       return mockGetEvaluationById(evaluationId);
     }
-    return withFacilitatorFallback(
-      async () => {
+    if (!isValidMongoId(evaluationId)) {
+      return null;
+    }
+    try {
+      const res = await apiClient.get(`/evaluations/${evaluationId}`, { role: 'facilitator' });
+      return fromBackendEvaluation(unwrapBackendData(res));
+    } catch (err) {
+      if (err?.response?.status === 404) {
         const res = await apiClient.get(`/submissions/${evaluationId}/evaluation`, { role: 'facilitator' });
-        return fromBackendEvaluation(res.data);
-      },
-      () => mockGetEvaluationById(evaluationId),
-      'Get Evaluation by ID'
-    );
+        return fromBackendEvaluation(unwrapBackendData(res));
+      }
+      throw err;
+    }
   },
 
   updateEvaluation: async (id, updates) => {
-    if (!isValidMongoId(id)) {
+    if (isDemoSession()) {
       return mockGetEvaluationById(id);
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.put(`/evaluations/${id}`, updates, { role: 'facilitator' });
-        return fromBackendEvaluation(res.data);
-      },
-      () => mockGetEvaluationById(id),
-      'Update Evaluation'
-    );
+    if (!isValidMongoId(id)) {
+      throw new Error('Invalid evaluation ID');
+    }
+    const res = await apiClient.put(`/evaluations/${id}`, updates, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return fromBackendEvaluation(unwrapBackendData(res));
   },
 
-  // Re-evaluation routes are not implemented on the backend; preserving mock fallback as required
   getReEvaluationRequests: async () => {
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.get('/re-evaluations', { role: 'facilitator' });
-        return res.data;
-      },
-      () => mockGetReEvaluationRequests(),
-      'Get Re-Evaluation Requests'
-    );
+    if (isDemoSession()) {
+      return mockGetReEvaluationRequests();
+    }
+    const res = await apiClient.get('/re-evaluations', { role: 'facilitator' });
+    const data = unwrapBackendData(res);
+    return Array.isArray(data) ? data : [];
   },
 
   approveReEvaluation: async (evaluationId, facilitatorNotes = '') => {
-    if (!isValidMongoId(evaluationId)) {
-      return mockApproveReEvaluation(evaluationId, facilitatorNotes);
+    if (isDemoSession()) {
+      const out = mockApproveReEvaluation(evaluationId, facilitatorNotes);
+      notifyFacilitatorDataChanged();
+      return out;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.post(`/re-evaluations/${evaluationId}/approve`, { facilitatorNotes }, { role: 'facilitator' });
-        return res.data;
-      },
-      () => mockApproveReEvaluation(evaluationId, facilitatorNotes),
-      'Approve Re-Evaluation'
-    );
+    if (!isValidMongoId(evaluationId)) {
+      throw new Error('Invalid evaluation ID');
+    }
+    const res = await apiClient.post(`/re-evaluations/${evaluationId}/approve`, { facilitatorNotes }, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
   },
 
   rejectReEvaluation: async (evaluationId, declineReason) => {
-    if (!isValidMongoId(evaluationId)) {
-      return mockRejectReEvaluation(evaluationId, declineReason);
+    if (isDemoSession()) {
+      const out = mockRejectReEvaluation(evaluationId, declineReason);
+      notifyFacilitatorDataChanged();
+      return out;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.post(`/re-evaluations/${evaluationId}/reject`, { declineReason }, { role: 'facilitator' });
-        return res.data;
-      },
-      () => mockRejectReEvaluation(evaluationId, declineReason),
-      'Reject Re-Evaluation'
-    );
+    if (!isValidMongoId(evaluationId)) {
+      throw new Error('Invalid evaluation ID');
+    }
+    const res = await apiClient.post(`/re-evaluations/${evaluationId}/reject`, { declineReason }, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
   },
 
   finalizeReEvaluation: async (evaluationId, resolutionData) => {
-    if (!isValidMongoId(evaluationId)) {
-      return mockFinalizeReEvaluation(evaluationId, resolutionData);
+    if (isDemoSession()) {
+      const out = mockFinalizeReEvaluation(evaluationId, resolutionData);
+      notifyFacilitatorDataChanged();
+      return out;
     }
-    return withFacilitatorFallback(
-      async () => {
-        const res = await apiClient.post(`/re-evaluations/${evaluationId}/finalize`, resolutionData, { role: 'facilitator' });
-        return res.data;
+    if (!isValidMongoId(evaluationId)) {
+      throw new Error('Invalid evaluation ID');
+    }
+    const res = await apiClient.post(`/re-evaluations/${evaluationId}/finalize`, resolutionData, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
+  },
+
+  runAiReevaluation: async (requestId, options = {}) => {
+    if (isDemoSession()) {
+      throw new Error('AI re-evaluation is only available in live backend mode.');
+    }
+    if (!isValidMongoId(requestId)) {
+      throw new Error('Invalid re-evaluation request ID');
+    }
+    const res = await apiClient.post(
+      `/re-evaluations/${requestId}/ai-reassess`,
+      {
+        preferUploadedEvidence: Boolean(options?.preferUploadedEvidence),
+        forceRefresh: Boolean(options?.forceRefresh),
       },
-      () => mockFinalizeReEvaluation(evaluationId, resolutionData),
-      'Finalize Re-Evaluation'
+      { role: 'facilitator', timeout: 90000 }
     );
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
   },
 
   // =========================================================================
-  // 6. BATCH EVALUATION ASSISTANT
+  // 6. BATCH EVALUATION ASSISTANT (Durable MongoDB persistence in real mode)
   // =========================================================================
-  getBatches: async () => {
-    return withFacilitatorFallback(
-      () => apiClient.get('/facilitator/batches'),
-      () => getFacilitatorBatches(),
-      'Get Batch Runs'
-    );
+  getBatches: async (params = {}) => {
+    if (isDemoSession()) {
+      return getFacilitatorBatches();
+    }
+    const query = params?.assignmentId && isValidMongoId(params.assignmentId)
+      ? `?assignmentId=${params.assignmentId}`
+      : '';
+    const res = await apiClient.get(`/batches${query}`, { role: 'facilitator' });
+    const raw = unwrapBackendData(res);
+    const list = Array.isArray(raw) ? raw : [];
+    return list.map(fromBackendBatch);
+  },
+
+  getBatch: async (batchId) => {
+    if (isDemoSession()) {
+      const list = getFacilitatorBatches();
+      return list.find(b => b.id === batchId) || null;
+    }
+    if (!isValidMongoId(batchId)) return null;
+    const res = await apiClient.get(`/batches/${batchId}`, { role: 'facilitator' });
+    return fromBackendBatch(unwrapBackendData(res));
   },
 
   createBatch: async (batchData) => {
-    return withFacilitatorFallback(
-      () => apiClient.post('/facilitator/batches', batchData),
-      () => mockCreateFacilitatorBatch(batchData),
-      'Create Batch Run'
-    );
+    if (isDemoSession()) {
+      return mockCreateFacilitatorBatch(batchData);
+    }
+    const res = await apiClient.post('/batches', {
+      assignmentId: batchData.assignmentId,
+      submissionIds: batchData.submissionIds,
+      reevaluationRequestIds: batchData.reevaluationRequestIds,
+      batchMode: batchData.batchMode || 'initial',
+      batchName: batchData.batchName
+    }, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return fromBackendBatch(unwrapBackendData(res));
   },
 
   updateBatch: async (batchId, updates) => {
-    return withFacilitatorFallback(
-      () => apiClient.put(`/facilitator/batches/${batchId}`, updates),
-      () => mockUpdateFacilitatorBatch(batchId, updates),
-      'Update Batch Run'
-    );
+    if (isDemoSession()) {
+      return mockUpdateFacilitatorBatch(batchId, updates);
+    }
+    if (!isValidMongoId(batchId)) {
+      throw new Error('Invalid batch ID');
+    }
+    const res = await apiClient.patch(`/batches/${batchId}`, updates, { role: 'facilitator' });
+    return fromBackendBatch(unwrapBackendData(res));
+  },
+
+  processBatchItem: async (batchId, submissionId, options = {}) => {
+    if (isDemoSession()) {
+      return null;
+    }
+    if (!isValidMongoId(batchId) || !isValidMongoId(submissionId)) {
+      throw new Error('Invalid batch or submission ID');
+    }
+    try {
+      const res = await apiClient.post(
+        `/batches/${batchId}/process-item`,
+        {
+          submissionId,
+          reevaluationRequestId: options?.reevaluationRequestId || undefined,
+          preferUploadedEvidence: Boolean(options?.preferUploadedEvidence),
+          forceRefresh: Boolean(options?.forceRefresh),
+        },
+        { role: 'facilitator', timeout: 90000 }
+      );
+      notifyFacilitatorDataChanged();
+      return fromBackendBatch(unwrapBackendData(res));
+    } catch (err) {
+      const hydrated = err?.response?.data?.data ? fromBackendBatch(err.response.data.data) : null;
+      const wrapped = new Error(err?.response?.data?.message || err.userFriendlyMessage || err.message || 'AI evaluation failed');
+      wrapped.batch = hydrated;
+      wrapped.errorCategory = err?.response?.data?.errorCategory || '';
+      wrapped.errorDetails = err?.response?.data?.errorDetails || '';
+      wrapped.response = err?.response;
+      throw wrapped;
+    }
   },
 
   // =========================================================================
-  // 7. SETTINGS & PREFERENCES
+  // 7. SETTINGS & PREFERENCES (User-scoped real profile/prefs; mock only in demo mode)
   // =========================================================================
   getSettings: async () => {
-    return withFacilitatorFallback(
-      () => apiClient.get('/facilitator/settings'),
-      () => getFacilitatorSettings(),
-      'Get Facilitator Settings'
-    );
+    if (isDemoSession()) {
+      return getFacilitatorSettings();
+    }
+    const storedUser = getStoredFacilitatorProfile() || {};
+    const base = buildRealSettingsFromUser(storedUser);
+    try {
+      const raw = localStorage.getItem(getRealSettingsKey());
+      if (!raw) return base;
+      const parsed = JSON.parse(raw);
+      return {
+        profile: { ...base.profile, ...(parsed.profile || {}) },
+        evaluation: { ...base.evaluation, ...(parsed.evaluation || {}) },
+        notifications: { ...base.notifications, ...(parsed.notifications || {}) },
+        interface: { ...base.interface, ...(parsed.interface || {}) }
+      };
+    } catch {
+      return base;
+    }
   },
 
   saveSettings: async (settings) => {
-    return withFacilitatorFallback(
-      () => apiClient.put('/facilitator/settings', settings),
-      () => {
-        saveFacilitatorSettings(settings);
-        return settings;
-      },
-      'Save Facilitator Settings'
-    );
+    if (isDemoSession()) {
+      saveFacilitatorSettings(settings);
+      return settings;
+    }
+    try {
+      localStorage.setItem(getRealSettingsKey(), JSON.stringify(settings));
+      if (settings.profile) {
+        const storedUser = getStoredFacilitatorProfile();
+        if (storedUser) {
+          localStorage.setItem(
+            'barabari_facilitator_user',
+            JSON.stringify({ ...storedUser, ...settings.profile })
+          );
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return settings;
   },
 
   resetSettings: async () => {
-    return withFacilitatorFallback(
-      () => apiClient.post('/facilitator/settings/reset'),
-      () => resetFacilitatorSettings(),
-      'Reset Facilitator Settings'
-    );
+    if (isDemoSession()) {
+      return resetFacilitatorSettings();
+    }
+    const storedUser = getStoredFacilitatorProfile() || {};
+    const fresh = buildRealSettingsFromUser(storedUser);
+    try {
+      localStorage.setItem(getRealSettingsKey(), JSON.stringify(fresh));
+    } catch {
+      // ignore storage errors
+    }
+    return fresh;
   }
 };
 

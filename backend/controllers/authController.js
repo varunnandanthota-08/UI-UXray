@@ -1,5 +1,6 @@
 const jwt = require('jsonwebtoken')
 const User = require('../models/User')
+const { DEFAULT_COHORT, DEFAULT_COURSE_ID } = require('../config/curriculum')
 
 function createToken(user) {
   if (!process.env.JWT_SECRET) {
@@ -10,23 +11,46 @@ function createToken(user) {
 
   const userId = user._id.toString()
 
-  return jwt.sign({ id: userId, userId, role: user.role }, process.env.JWT_SECRET, {
-    expiresIn: '7d',
-  })
+  return jwt.sign(
+    {
+      id: userId,
+      userId,
+      role: user.role,
+      courseId: user.courseId || DEFAULT_COURSE_ID,
+      cohort: user.cohort || DEFAULT_COHORT,
+      enrolledCourseIds:
+        Array.isArray(user.enrolledCourseIds) && user.enrolledCourseIds.length > 0
+          ? user.enrolledCourseIds
+          : [user.courseId || DEFAULT_COURSE_ID],
+    },
+    process.env.JWT_SECRET,
+    {
+      expiresIn: '7d',
+    },
+  )
 }
 
 function userResponse(user) {
+  const courseId = user.courseId || DEFAULT_COURSE_ID
+  const cohort = user.cohort || DEFAULT_COHORT
+  const enrolledCourseIds =
+    Array.isArray(user.enrolledCourseIds) && user.enrolledCourseIds.length > 0
+      ? user.enrolledCourseIds
+      : [courseId]
   return {
     id: user._id,
     name: user.name,
     email: user.email,
     role: user.role,
+    courseId,
+    cohort,
+    enrolledCourseIds,
     createdAt: user.createdAt,
   }
 }
 
 async function register(req, res) {
-  const { name, email, password, role } = req.body
+  const { name, email, password, role, courseId, cohort, enrolledCourseIds } = req.body
 
   if (!name || !email || !password) {
     return res.status(400).json({ message: 'Name, email, and password are required' })
@@ -48,11 +72,21 @@ async function register(req, res) {
   }
 
   try {
+    const resolvedCourseId = typeof courseId === 'string' && courseId.trim() ? courseId.trim() : DEFAULT_COURSE_ID
+    const resolvedCohort = typeof cohort === 'string' && cohort.trim() ? cohort.trim() : DEFAULT_COHORT
+    const resolvedEnrolled =
+      Array.isArray(enrolledCourseIds) && enrolledCourseIds.length > 0
+        ? enrolledCourseIds.map((id) => String(id).trim()).filter(Boolean)
+        : [resolvedCourseId]
+
     const user = await User.create({
       name,
       email: normalizedEmail,
       password,
       role,
+      courseId: resolvedCourseId,
+      cohort: resolvedCohort,
+      enrolledCourseIds: resolvedEnrolled,
     })
 
     return res.status(201).json({ user: userResponse(user) })

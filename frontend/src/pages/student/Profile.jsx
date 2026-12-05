@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { isStudentDemoSession } from '../../api/studentApi';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
@@ -12,16 +13,25 @@ import {
 
 export const Profile = () => {
   const { student, updateProfile } = useAuth();
+  const isDemo = isStudentDemoSession();
 
-  const [formData, setFormData] = useState({
-    name: student?.name || 'Ananya Sharma',
-    email: student?.email || 'ananya.sharma@barabaricollective.in',
-    phone: student?.phone || '+91 98765 43210',
-    college: student?.college || 'National Institute of Design (NID)',
-    specialization: student?.specialization || 'UI/UX & Interaction Design',
-    location: student?.location || 'Bengaluru, Karnataka',
-    bio: student?.bio || 'Product and interaction design student exploring design systems, generative AI co-design, and friction-free mobile interfaces.'
+  const buildProfileState = (s) => ({
+    name: s?.name || (isDemo ? 'Ananya Sharma' : ''),
+    email: s?.email || (isDemo ? 'ananya.sharma@barabaricollective.in' : ''),
+    phone: s?.phone || (isDemo ? '+91 98765 43210' : ''),
+    college: s?.college || (isDemo ? 'National Institute of Design (NID)' : ''),
+    specialization: s?.specialization || (isDemo ? 'UI/UX & Interaction Design' : ''),
+    location: s?.location || (isDemo ? 'Bengaluru, Karnataka' : ''),
+    bio: s?.bio || (isDemo ? 'Product and interaction design student exploring design systems, generative AI co-design, and friction-free mobile interfaces.' : '')
   });
+
+  const [formData, setFormData] = useState(() => buildProfileState(student));
+
+  useEffect(() => {
+    if (student) {
+      setFormData(buildProfileState(student));
+    }
+  }, [student]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [isSaving, setIsSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState(null);
@@ -32,15 +42,7 @@ export const Profile = () => {
   };
 
   const handleCancel = () => {
-    setFormData({
-      name: student?.name || 'Ananya Sharma',
-      email: student?.email || 'ananya.sharma@barabaricollective.in',
-      phone: student?.phone || '+91 98765 43210',
-      college: student?.college || 'National Institute of Design (NID)',
-      specialization: student?.specialization || 'UI/UX & Interaction Design',
-      location: student?.location || 'Bengaluru, Karnataka',
-      bio: student?.bio || 'Product and interaction design student exploring design systems, generative AI co-design, and friction-free mobile interfaces.'
-    });
+    setFormData(buildProfileState(student));
     setSuccessMsg(null);
     setErrorMsg(null);
   };
@@ -67,7 +69,7 @@ export const Profile = () => {
   };
 
   return (
-    <div className="space-y-8 max-w-5xl mx-auto">
+    <div className="space-y-5 max-w-5xl mx-auto">
       {/* Header Banner */}
       <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>

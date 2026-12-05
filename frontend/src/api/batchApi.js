@@ -1,16 +1,17 @@
 /**
  * Facilitator Batch Evaluation API Service
- * 
- * Supports batch processing job queues.
- * AI analysis performed in batch runs is advisory only; final submission
- * grading remains in REVIEW_REQUIRED until facilitator human signoff.
+ *
+ * Supports durable backend batch processing queues and AI advisory pre-review.
+ * Final submission grading requires human facilitator review and signoff.
  */
 import { facilitatorApi } from './facilitatorApi';
 
 export const batchApi = {
-  getBatches: () => facilitatorApi.getBatches(),
+  getBatches: (params) => facilitatorApi.getBatches(params),
+  getBatch: (batchId) => facilitatorApi.getBatch(batchId),
   createBatch: (batchData) => facilitatorApi.createBatch(batchData),
-  updateBatch: (batchId, updates) => facilitatorApi.updateBatch(batchId, updates)
+  updateBatch: (batchId, updates) => facilitatorApi.updateBatch(batchId, updates),
+  processBatchItem: (batchId, submissionId, options) => facilitatorApi.processBatchItem(batchId, submissionId, options),
 };
 
 export default batchApi;

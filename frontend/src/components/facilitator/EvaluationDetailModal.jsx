@@ -16,12 +16,14 @@ import {
   History,
   Clock
 } from 'lucide-react';
+import { isDemoSession } from '../../api/facilitatorApi';
 import { getFacilitatorRubrics } from '../../data/mockFacilitatorData';
 
 export const EvaluationDetailModal = ({
   isOpen,
   onClose,
-  evaluation
+  evaluation,
+  rubrics = []
 }) => {
   const [selectedVersionIndex, setSelectedVersionIndex] = useState(0);
 
@@ -55,9 +57,11 @@ export const EvaluationDetailModal = ({
   };
 
   // Rubric details
-  const allRubrics = getFacilitatorRubrics();
-  const linkedRubric = allRubrics.find(r => r.assignmentId === evaluation.assignmentId) || allRubrics[0];
-  const criteria = linkedRubric?.criteria || [];
+  const allRubrics = Array.isArray(rubrics) && rubrics.length > 0
+    ? rubrics
+    : (isDemoSession() ? getFacilitatorRubrics() : []);
+  const linkedRubric = allRubrics.find(r => r.id === evaluation.rubricId || r.assignmentId === evaluation.assignmentId) || null;
+  const criteria = linkedRubric?.criteria || evaluation.criteriaBreakdown || [];
 
   const isReEvalRequested = evaluation.status === 'RE_EVALUATION_REQUESTED' || evaluation.reEvaluation?.status === 'REQUESTED';
   const isReEvaluated = evaluation.status === 'RE_EVALUATED' || evaluation.reEvaluation?.status === 'COMPLETED';

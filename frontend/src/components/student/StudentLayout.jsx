@@ -26,16 +26,16 @@ export const StudentLayout = () => {
   }
 
   return (
-    <div className="min-h-screen bg-brand-bg flex flex-col font-sans md:h-screen md:overflow-hidden">
+    <div className="min-h-screen bg-brand-bg flex flex-col font-sans overflow-x-hidden md:h-screen md:overflow-hidden">
       {/* Top Navbar */}
       <StudentNavbar />
 
-      <div className="flex-1 flex w-full max-w-7xl mx-auto min-h-0 overflow-hidden">
+      <div className="flex-1 flex w-full max-w-[1440px] mx-auto min-h-0 overflow-hidden">
         {/* Desktop Sidebar */}
         <StudentSidebar />
 
         {/* Main Content Area matching Facilitator content rhythm */}
-        <main className="flex-1 p-6 md:p-8 pb-24 md:pb-12 min-w-0 md:overflow-y-auto">
+        <main className="flex-1 p-4 sm:p-5 md:p-6 pb-20 md:pb-8 min-w-0 md:overflow-y-auto">
           <Outlet />
         </main>
       </div>

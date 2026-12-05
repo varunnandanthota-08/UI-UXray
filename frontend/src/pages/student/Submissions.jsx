@@ -1,35 +1,48 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import studentApi from '../../api/studentApi';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 import { getStatusMeta } from '../../components/student/SubmissionTimeline';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import EmptyState from '../../components/ui/EmptyState';
-import { SendHorizontal, Award } from 'lucide-react';
+import { SendHorizontal, Award, AlertCircle } from 'lucide-react';
 
 export const Submissions = () => {
+  const navigate = useNavigate();
   const [submissions, setSubmissions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const requestIdRef = useRef(0);
 
-  useEffect(() => {
-    const fetchSubmissions = async () => {
-      try {
-        setLoading(true);
-        const res = await studentApi.getStudentSubmissions();
-        setSubmissions(res.data || []);
-      } catch (err) {
-        console.error('Error fetching submissions:', err);
-      } finally {
+  const fetchSubmissions = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    try {
+      setLoading(true);
+      setError(null);
+      const res = await studentApi.getStudentSubmissions();
+      if (reqId === requestIdRef.current) {
+        setSubmissions(Array.isArray(res?.data) ? res.data : []);
+      }
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setError(err?.userFriendlyMessage || err?.message || 'Unable to load submissions');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) {
         setLoading(false);
       }
-    };
-
-    fetchSubmissions();
+    }
   }, []);
 
+  useEffect(() => {
+    fetchSubmissions();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchSubmissions]);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-5">
       {/* Header */}
       <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft">
         <div className="flex items-center gap-3">
@@ -37,7 +50,7 @@ export const Submissions = () => {
             <SendHorizontal className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-xl md:text-2xl font-bold text-brand-text-primary">
+            <h1 className="text-2xl md:text-3xl font-black text-brand-text-primary tracking-tight">
               My Submissions & Outcomes
             </h1>
             <p className="text-xs text-brand-text-secondary mt-0.5">
@@ -53,6 +66,14 @@ export const Submissions = () => {
           <CardSkeleton />
           <CardSkeleton />
         </div>
+      ) : error ? (
+        <EmptyState
+          icon={AlertCircle}
+          title="Unable to load submissions"
+          description={error}
+          actionLabel="Retry"
+          onAction={fetchSubmissions}
+        />
       ) : submissions.length === 0 ? (
         <EmptyState
           icon={SendHorizontal}
@@ -70,7 +91,11 @@ export const Submissions = () => {
             return (
               <div
                 key={sub.id}
-                className="bg-white rounded-2xl border border-brand-border p-5 md:p-6 shadow-soft hover:shadow-card hover:border-[#D5D5CE] transition-all flex flex-col md:flex-row md:items-center justify-between gap-4"
+                className={`bg-white rounded-2xl border border-brand-border p-5 md:p-6 shadow-soft flex flex-col md:flex-row md:items-center justify-between gap-4 ${CLICKABLE_CARD_CLASSES}`}
+                {...getInteractiveCardProps({
+                  onActivate: () => navigate(`/student/submissions/${sub.id}`),
+                  label: `Open submission for ${sub.assignmentTitle}`,
+                })}
               >
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">

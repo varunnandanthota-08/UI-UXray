@@ -1,22 +1,20 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import FilterToolbar from '../../components/ui/FilterToolbar';
+import KpiCard from '../../components/ui/KpiCard';
 import RubricModal from '../../components/facilitator/RubricModal';
 import RubricInspectModal from '../../components/facilitator/RubricInspectModal';
 import { rubricApi } from '../../api/rubricApi';
-import { 
-  getFacilitatorRubrics, 
-  mockFacilitatorCourses 
-} from '../../data/mockFacilitatorData';
+import { isDemoSession } from '../../api/facilitatorApi';
+import { CANONICAL_COURSES } from '../../data/curriculum';
+import { getFacilitatorRubrics } from '../../data/mockFacilitatorData';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 import { 
   Plus, 
-  Search, 
   Calendar, 
   Award, 
-  X, 
-  LayoutGrid,
-  List,
   Layers,
   Edit3,
   Eye,
@@ -24,11 +22,15 @@ import {
   Sliders,
   AlertCircle,
   FileCheck2,
-  Sparkles
+  Sparkles,
+  RotateCcw
 } from 'lucide-react';
 
 export const FacilitatorRubrics = () => {
-  const [rubrics, setRubrics] = useState(getFacilitatorRubrics);
+  const [rubrics, setRubrics] = useState(() => (
+    isDemoSession() ? getFacilitatorRubrics() : []
+  ));
+  const [isLoading, setIsLoading] = useState(!isDemoSession());
   const [apiError, setApiError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
@@ -42,25 +44,33 @@ export const FacilitatorRubrics = () => {
   const [viewingRubric, setViewingRubric] = useState(null);
   const [deletingRubricId, setDeletingRubricId] = useState(null);
 
-  const currentCourse = mockFacilitatorCourses[0];
+  const currentCourse = CANONICAL_COURSES[0];
   const units = currentCourse?.units || [];
+  const requestIdRef = useRef(0);
 
   // Data fetching via API adapter
-  useEffect(() => {
-    let isMounted = true;
-    const fetchRubrics = async () => {
-      try {
-        const data = await rubricApi.getRubrics();
-        if (isMounted && data) {
-          setRubrics(data);
-        }
-      } catch (err) {
-        if (isMounted) setApiError(err.message || 'Failed to sync rubrics with server');
+  const fetchRubrics = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!isDemoSession()) setIsLoading(true);
+    setApiError(null);
+    try {
+      const data = await rubricApi.getRubrics();
+      if (reqId === requestIdRef.current && data) {
+        setRubrics(Array.isArray(data) ? data : []);
       }
-    };
-    fetchRubrics();
-    return () => { isMounted = false; };
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setApiError(err.userFriendlyMessage || err.message || 'Failed to sync rubrics with server');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchRubrics();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchRubrics]);
 
   // Filter & Search logic
   const filteredRubrics = useMemo(() => {
@@ -111,7 +121,8 @@ export const FacilitatorRubrics = () => {
         setRubrics(prev => [created, ...prev]);
       }
     } catch (err) {
-      setApiError(err.message || 'Failed to save rubric');
+      setApiError(err.userFriendlyMessage || err.message || 'Failed to save rubric');
+      throw err;
     }
   };
 
@@ -143,7 +154,7 @@ export const FacilitatorRubrics = () => {
   const hasActiveFilters = searchQuery !== '' || selectedStatus !== 'ALL' || selectedUnit !== 'ALL';
 
   return (
-    <div className="space-y-6 md:space-y-8">
+    <div className="space-y-4 md:space-y-5">
       {/* Top Page Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
         <div>
@@ -179,12 +190,17 @@ export const FacilitatorRubrics = () => {
 
       {/* API Notice / Error Banner if any */}
       {apiError && (
-        <div className="flex items-center justify-between p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
+        <div className="flex items-center justify-between gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>{apiError}</span>
           </div>
-          <button onClick={() => setApiError(null)} className="text-amber-700 hover:text-amber-900 font-bold text-sm px-1.5">×</button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="outline" size="sm" icon={RotateCcw} iconPosition="left" onClick={fetchRubrics}>
+              Retry
+            </Button>
+            <button onClick={() => setApiError(null)} className="text-amber-700 hover:text-amber-900 font-bold text-sm px-1.5">×</button>
+          </div>
         </div>
       )}
 
@@ -202,161 +218,58 @@ export const FacilitatorRubrics = () => {
       </div>
 
       {/* Summary Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 md:gap-4">
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Total Rubrics
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-text-primary mt-2 block">
-            {totalCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Published Active
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-blue mt-2 block">
-            {publishedCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            In Draft
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-warning mt-2 block">
-            {draftCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Total Criteria
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-emerald-600 mt-2 block">
-            {totalCriteriaCount}
-          </span>
-        </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <KpiCard label="Total Rubrics" value={totalCount} isLoading={isLoading} />
+        <KpiCard label="Published Active" value={publishedCount} valueClassName="text-brand-blue" isLoading={isLoading} />
+        <KpiCard label="In Draft" value={draftCount} valueClassName="text-brand-warning" isLoading={isLoading} />
+        <KpiCard label="Total Criteria" value={totalCriteriaCount} valueClassName="text-emerald-600" isLoading={isLoading} />
       </div>
 
       {/* Filter and Search Toolbar */}
-      <Card className="p-4 md:p-5 shadow-soft space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Search Input */}
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-brand-text-secondary absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by rubric title, assignment, or unit..."
-              className="w-full pl-10 pr-4 py-2 rounded-xl border border-brand-border bg-[#FBFBFA] text-xs font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue transition-colors"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-brand-text-secondary hover:text-brand-text-primary"
-                aria-label="Clear search"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Controls: Status, Unit, and View Mode */}
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            {/* Status Pills */}
-            <div className="flex items-center bg-[#F4F4F0] p-1 rounded-xl">
-              {['ALL', 'PUBLISHED', 'DRAFT'].map((statusKey) => (
-                <button
-                  key={statusKey}
-                  onClick={() => setSelectedStatus(statusKey)}
-                  className={`px-3 py-1 rounded-lg font-semibold transition-colors ${
-                    selectedStatus === statusKey
-                      ? 'bg-white text-brand-text-primary shadow-2xs'
-                      : 'text-brand-text-secondary hover:text-brand-text-primary'
-                  }`}
-                >
-                  {statusKey === 'ALL' ? 'All Status' : statusKey}
-                </button>
-              ))}
-            </div>
-
-            {/* Unit Dropdown */}
-            <div className="flex items-center">
-              <select
-                value={selectedUnit}
-                onChange={(e) => setSelectedUnit(e.target.value)}
-                aria-label="Filter by Unit"
-                className="px-3 py-1.5 rounded-xl border border-brand-border bg-[#FBFBFA] text-xs font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue"
-              >
-                <option value="ALL">All Curriculum Units</option>
-                {units.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    Unit {u.unitNumber}: {u.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* View Mode Toggle */}
-            <div className="flex items-center bg-[#F4F4F0] p-1 rounded-xl">
-              <button
-                onClick={() => setViewMode('TABLE')}
-                className={`p-1.5 rounded-lg transition-colors ${
-                  viewMode === 'TABLE'
-                    ? 'bg-white text-brand-blue shadow-2xs'
-                    : 'text-brand-text-secondary hover:text-brand-text-primary'
-                }`}
-                title="Table View"
-                aria-label="Table View"
-              >
-                <List className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => setViewMode('CARDS')}
-                className={`p-1.5 rounded-lg transition-colors ${
-                  viewMode === 'CARDS'
-                    ? 'bg-white text-brand-blue shadow-2xs'
-                    : 'text-brand-text-secondary hover:text-brand-text-primary'
-                }`}
-                title="Grid Cards View"
-                aria-label="Grid Cards View"
-              >
-                <LayoutGrid className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Reset Filters button */}
-            {hasActiveFilters && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={handleClearFilters}
-                className="text-xs text-brand-text-secondary hover:text-brand-warning"
-              >
-                Reset
-              </Button>
-            )}
-          </div>
-        </div>
-
-        {/* Filter results info tag */}
-        <div className="flex items-center justify-between text-[11px] text-brand-text-secondary pt-1 border-t border-brand-border/40">
-          <span>
-            Showing <strong className="text-brand-text-primary">{filteredRubrics.length}</strong> of {totalCount} rubrics
-          </span>
-          {hasActiveFilters && (
-            <span className="text-brand-warning font-medium">
-              Filtered criteria applied
-            </span>
-          )}
-        </div>
-      </Card>
+      <FilterToolbar
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Search by rubric title, assignment, or unit..."
+        searchAriaLabel="Search rubrics"
+        selects={[
+          {
+            key: 'unit',
+            ariaLabel: 'Filter by Unit',
+            value: selectedUnit,
+            onChange: setSelectedUnit,
+            className: 'max-w-[230px]',
+            options: [
+              { value: 'ALL', label: 'All Curriculum Units' },
+              ...units.map((u) => ({ value: u.id, label: `Unit ${u.unitNumber}: ${u.title}` })),
+            ],
+          },
+        ]}
+        tabs={[
+          { value: 'ALL', label: 'All Status', count: totalCount },
+          { value: 'PUBLISHED', label: 'Published', count: publishedCount },
+          { value: 'DRAFT', label: 'Draft', count: draftCount },
+        ]}
+        activeTab={selectedStatus}
+        onTabChange={setSelectedStatus}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        hasActiveFilters={hasActiveFilters}
+        onResetFilters={handleClearFilters}
+        resultCount={filteredRubrics.length}
+        totalCount={totalCount}
+        resultLabel="rubrics"
+        activeFilterSummary={hasActiveFilters ? <span>Filtered criteria applied</span> : null}
+      />
 
       {/* Main Rubrics Content */}
-      {filteredRubrics.length === 0 ? (
+      {isLoading ? (
+        <Card className="p-12 text-center shadow-soft">
+          <div className="flex flex-col items-center justify-center space-y-3">
+            <div className="w-8 h-8 rounded-full border-2 border-brand-blue border-t-transparent animate-spin" />
+            <p className="text-xs font-semibold text-brand-text-secondary">Loading evaluation rubrics...</p>
+          </div>
+        </Card>
+      ) : filteredRubrics.length === 0 ? (
         <Card className="p-12 text-center shadow-soft">
           <div className="max-w-sm mx-auto space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-brand-blue-light text-brand-blue flex items-center justify-center mx-auto">
@@ -395,9 +308,9 @@ export const FacilitatorRubrics = () => {
         </Card>
       ) : viewMode === 'TABLE' ? (
         /* Table View */
-        <Card className="shadow-soft overflow-hidden">
+        <Card className="!p-0 shadow-soft overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full min-w-[820px] text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-brand-border bg-[#FCFCFA] text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider">
                   <th className="py-3.5 px-5">Rubric & Linked Assignment</th>
@@ -412,7 +325,7 @@ export const FacilitatorRubrics = () => {
                 {filteredRubrics.map((rubric) => {
                   const isPublished = rubric.status === 'PUBLISHED';
                   const criteriaList = rubric.criteria || [];
-                  const criteriaMarks = criteriaList.reduce((s, c) => s + (Number(c.marks) || 0), 0);
+                  const criteriaMarks = criteriaList.reduce((s, c) => s + (Number(c.marks ?? c.maxMarks) || 0), 0);
                   const isReconciled = criteriaMarks === Number(rubric.totalMarks);
 
                   return (
@@ -539,7 +452,13 @@ export const FacilitatorRubrics = () => {
             return (
               <Card 
                 key={rubric.id}
-                className="p-5 shadow-soft flex flex-col justify-between space-y-4 hover:border-brand-border-strong transition-all"
+                hover
+                className={`p-5 shadow-soft flex flex-col justify-between space-y-4 ${CLICKABLE_CARD_CLASSES}`}
+                {...getInteractiveCardProps({
+                  onActivate: () => handleOpenInspectModal(rubric),
+                  label: `Inspect rubric ${rubric.title}`,
+                  role: 'button',
+                })}
               >
                 <div className="space-y-3">
                   {/* Card Header */}

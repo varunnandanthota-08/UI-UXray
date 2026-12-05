@@ -1,51 +1,74 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import studentApi, { resolveAssignmentAction } from '../../api/studentApi';
+import studentApi, { resolveAssignmentAction, isStudentDemoSession } from '../../api/studentApi';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 import AssignmentDonutChart from '../../components/student/AssignmentDonutChart';
 import UnitProgressTimeline from '../../components/student/UnitProgressTimeline';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import { CardSkeleton } from '../../components/ui/Skeleton';
+import EmptyState from '../../components/ui/EmptyState';
 import { 
   ArrowRight, 
-  TrendingUp 
+  TrendingUp,
+  AlertCircle
 } from 'lucide-react';
 
 export const Dashboard = () => {
   const { student, isAuthenticated } = useAuth();
+  const navigate = useNavigate();
   const [courses, setCourses] = useState([]);
   const [assignments, setAssignments] = useState([]);
   const [submissions, setSubmissions] = useState([]);
-  const [activeDraft, setActiveDraft] = useState(null);
+  const [draftsMap, setDraftsMap] = useState({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const requestIdRef = useRef(0);
+
+  const fetchData = useCallback(async () => {
+    if (!isAuthenticated) return;
+    const reqId = ++requestIdRef.current;
+    try {
+      setLoading(true);
+      setError(null);
+      const [courseRes, asgRes, subRes] = await Promise.all([
+        studentApi.getCourses(),
+        studentApi.getStudentAssignments(),
+        studentApi.getStudentSubmissions(),
+      ]);
+      if (reqId !== requestIdRef.current) return;
+      const asgList = asgRes.data || [];
+      setCourses(courseRes.data || []);
+      setAssignments(asgList);
+      setSubmissions(subRes.data || []);
+
+      if (asgList.length > 0) {
+        const entries = await Promise.all(
+          asgList.map((a) =>
+            studentApi.getDraft(a.id).then((r) => [a.id, r?.data || null]).catch(() => [a.id, null])
+          )
+        );
+        if (reqId === requestIdRef.current) {
+          setDraftsMap(Object.fromEntries(entries));
+        }
+      } else {
+        setDraftsMap({});
+      }
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setError(err?.userFriendlyMessage || err?.message || 'Unable to load dashboard data');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setLoading(false);
+    }
+  }, [isAuthenticated]);
 
   useEffect(() => {
-    if (!isAuthenticated) return;
-
-    const fetchData = async () => {
-      try {
-        setLoading(true);
-        const [courseRes, asgRes, subRes, draftRes] = await Promise.all([
-          studentApi.getCourses(),
-          studentApi.getStudentAssignments(),
-          studentApi.getStudentSubmissions(),
-          studentApi.getDraft('asg-4')
-        ]);
-        setCourses(courseRes.data || []);
-        setAssignments(asgRes.data || []);
-        setSubmissions(subRes.data || []);
-        setActiveDraft(draftRes?.data || null);
-      } catch (err) {
-        console.error('Error loading dashboard data:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
     fetchData();
-  }, [isAuthenticated]);
+    return () => { requestIdRef.current += 1; };
+  }, [fetchData]);
 
   if (loading) {
     return (
@@ -64,37 +87,61 @@ export const Dashboard = () => {
     );
   }
 
+  if (error) {
+    return (
+      <EmptyState
+        icon={AlertCircle}
+        title="Unable to load dashboard"
+        description={error}
+        actionLabel="Retry"
+        onAction={fetchData}
+      />
+    );
+  }
+
   const primaryCourse = courses[0] || {};
   const units = primaryCourse.units || [];
-  const activeAssignment = assignments.find((a) => a.id === 'asg-4') || assignments[3] || assignments[0] || {};
-  const asg5 = assignments.find((a) => a.id === 'asg-5') || assignments[4] || {};
-  const asg6 = assignments.find((a) => a.id === 'asg-6') || assignments[5] || {};
 
-  // Resolve active sprint submission & draft state using shared logic
-  const activeAction = resolveAssignmentAction({
-    assignmentId: activeAssignment.id || 'asg-4',
-    submissions,
-    draft: activeDraft
-  });
+  const assignmentEntries = assignments.map((asg) => ({
+    asg,
+    action: resolveAssignmentAction({
+      assignmentId: asg.id,
+      submissions,
+      draft: draftsMap[asg.id],
+      hasDraft: asg.hasDraft,
+    }),
+  }));
 
-  const heroActionLabel = activeAction.label;
-  const heroActionLink = activeAction.link;
-  const activeStatusLabel = activeAction.badgeLabel;
-  const activeStatusVariant = activeAction.badgeVariant;
+  const primaryEntry =
+    assignmentEntries.find((e) => !e.action.isEvaluated && !e.action.isSubmitted) ||
+    assignmentEntries[0] ||
+    null;
 
-  const evaluatedSubmissions = submissions.filter((s) => s.status === 'PUBLISHED' || s.status === 'APPROVED');
-  const eval1 = evaluatedSubmissions[0] || {};
-  const eval2 = evaluatedSubmissions[1] || {};
-  const eval3 = evaluatedSubmissions[2] || {};
+  const heroActionLabel = primaryEntry ? primaryEntry.action.label : 'Browse Courses';
+  const heroActionLink = primaryEntry ? primaryEntry.action.link : '/student/courses';
 
-  const evaluatedCount = evaluatedSubmissions.length;
-  const underReviewCount = submissions.filter((s) => s.status === 'SUBMITTED' || s.status === 'PROCESSING' || s.status === 'UNDER_REVIEW' || s.status === 'AUTOMATED_ANALYSIS_COMPLETE').length;
-  const inProgressCount = activeAction.hasDraft && !activeAction.isSubmitted ? 1 : 0;
-  const notStartedCount = Math.max(0, 6 - evaluatedCount - underReviewCount - inProgressCount);
+  const evaluatedSubmissions = submissions.filter(
+    (s) => s.status === 'PUBLISHED' || s.status === 'APPROVED' || s.evaluationStatus === 'FINALIZED'
+  );
 
-  // Metrics matching Facilitator Dashboard analytics
+  const evaluatedCount = assignmentEntries.filter((e) => e.action.isEvaluated).length;
+  const underReviewCount = assignmentEntries.filter(
+    (e) => e.action.isSubmitted && !e.action.isEvaluated
+  ).length;
+  const inProgressCount = assignmentEntries.filter(
+    (e) => !e.action.isSubmitted && e.action.hasDraft
+  ).length;
+  const notStartedCount = Math.max(
+    0,
+    assignments.length - evaluatedCount - underReviewCount - inProgressCount
+  );
+
+  const totalUnits = primaryCourse.totalUnits || units.length || 6;
+  const completedUnits = units.filter((u) => u.status === 'COMPLETED').length;
+  const curriculumPercent = totalUnits > 0 ? Math.round((completedUnits / totalUnits) * 100) : 0;
+
   const metrics = [
-    { label: 'Total Assignments', value: 6, color: 'text-brand-text-primary' },
+    { label: 'Total Assignments', value: assignments.length, color: 'text-brand-text-primary' },
     { label: 'Completed', value: evaluatedCount + underReviewCount, color: 'text-brand-blue' },
     { label: 'In Progress', value: inProgressCount, color: 'text-brand-warning' },
     { label: 'Not Started', value: notStartedCount, color: 'text-brand-text-secondary' },
@@ -102,7 +149,6 @@ export const Dashboard = () => {
     { label: 'Published Results', value: evaluatedCount, color: 'text-brand-success' }
   ];
 
-  // Donut chart segments
   const chartData = [
     { label: 'Completed', count: evaluatedCount, color: '#344499' },
     { label: 'In Progress', count: inProgressCount, color: '#FFCC33' },
@@ -110,8 +156,13 @@ export const Dashboard = () => {
     { label: 'Not Started', count: notStartedCount, color: '#D5D5CE' }
   ];
 
+  const upcomingEntries = assignmentEntries
+    .filter((e) => !e.action.isEvaluated)
+    .slice(0, 5);
+  const displayEntries = upcomingEntries.length > 0 ? upcomingEntries : assignmentEntries.slice(0, 5);
+
   return (
-    <div className="space-y-6 md:space-y-8">
+    <div className="space-y-4 md:space-y-5">
       {/* Page Header matching Facilitator Dashboard structure */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
         <div>
@@ -120,7 +171,7 @@ export const Dashboard = () => {
               STUDENT
             </Badge>
             <span className="text-xs text-brand-text-secondary">
-              Good morning, {student?.name?.split(' ')[0] || 'Ananya'} 👋
+              Welcome, {student?.name?.split(' ')[0] || 'Student'}
             </span>
           </div>
           <h1 className="text-2xl md:text-3xl font-black text-brand-text-primary tracking-tight">
@@ -146,11 +197,11 @@ export const Dashboard = () => {
       </div>
 
       {/* Metric Cards (Compact grid matching Facilitator Dashboard) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 md:gap-4">
         {metrics.map((m, idx) => (
           <div
             key={idx}
-            className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft hover:shadow-card transition-all flex flex-col justify-between"
+            className="min-w-0 bg-white rounded-2xl border border-brand-border p-4 shadow-soft hover:shadow-card transition-all flex flex-col justify-between"
           >
             <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
               {m.label}
@@ -166,7 +217,14 @@ export const Dashboard = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column (7 cols): Program Progression */}
         <div className="lg:col-span-7">
-          <Card className="p-6 md:p-7 space-y-4 h-full flex flex-col justify-between">
+          <Card
+            hover
+            className={`p-6 md:p-7 space-y-4 h-full flex flex-col justify-between ${CLICKABLE_CARD_CLASSES}`}
+            {...getInteractiveCardProps({
+              onActivate: () => navigate(`/student/courses/${primaryCourse.id || 'course-uiux-101'}`),
+              label: `Open course ${primaryCourse.title || 'UI/UX Product Design'}`,
+            })}
+          >
             <div>
               <div className="flex items-center justify-between">
                 <div>
@@ -177,7 +235,7 @@ export const Dashboard = () => {
                     {primaryCourse.title || 'UI/UX Product Design'}
                   </h3>
                 </div>
-                <Link to="/student/courses/course-uiux-101" className="text-xs font-semibold text-brand-blue hover:underline">
+                <Link to={`/student/courses/${primaryCourse.id || 'course-uiux-101'}`} className="text-xs font-semibold text-brand-blue hover:underline">
                   Course Details →
                 </Link>
               </div>
@@ -185,17 +243,19 @@ export const Dashboard = () => {
               <div className="space-y-2 pt-3">
                 <div className="flex justify-between text-xs">
                   <span className="text-brand-text-secondary font-medium">Overall Curriculum Completion</span>
-                  <span className="font-bold text-brand-text-primary">60% (3 / 10 Units Completed)</span>
+                  <span className="font-bold text-brand-text-primary">
+                    {curriculumPercent}% ({completedUnits} / {totalUnits} Units Completed)
+                  </span>
                 </div>
                 <div className="w-full bg-[#EFEFEA] h-2.5 rounded-full overflow-hidden">
                   <div
                     className="bg-brand-yellow h-full rounded-full transition-all duration-500"
-                    style={{ width: `60%` }}
+                    style={{ width: `${curriculumPercent}%` }}
                   />
                 </div>
                 <div className="flex justify-between text-[11px] text-brand-text-secondary font-medium">
-                  <span>✓ 3 Units Completed</span>
-                  <span>○ 7 Units Remaining</span>
+                  <span>✓ {completedUnits} Units Completed</span>
+                  <span>○ {Math.max(0, totalUnits - completedUnits)} Units Remaining</span>
                 </div>
               </div>
             </div>
@@ -215,7 +275,7 @@ export const Dashboard = () => {
                 Assignment Status Visual
               </h3>
               <p className="text-[11px] text-brand-text-secondary mt-0.5">
-                Distribution across all 6 curriculum sprints
+                Distribution across {assignments.length} published sprint{assignments.length === 1 ? '' : 's'}
               </p>
             </div>
 
@@ -238,85 +298,88 @@ export const Dashboard = () => {
                   Studio sprints and scheduled delivery milestones
                 </p>
               </div>
-              <Link to="/student/courses" className="text-xs font-semibold text-brand-blue hover:underline">
+              <Link to={`/student/courses/${primaryCourse.id || 'course-uiux-101'}`} className="text-xs font-semibold text-brand-blue hover:underline">
                 View All →
               </Link>
             </div>
 
-            <div className="space-y-3">
-              {/* Assignment 4 (Active) */}
-              <div className="p-4 rounded-2xl border border-brand-border bg-white hover:border-[#D5D5CE] transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-brand-text-primary">
-                      {activeAssignment.title || 'One Clickable Prototype with Motion'}
-                    </span>
-                    <Badge variant={activeStatusVariant} size="sm" dot={activeStatusVariant !== 'NOT_STARTED'}>
-                      {activeStatusLabel}
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] text-brand-text-secondary">
-                    UI/UX Design • Due: {activeAssignment.dueDate || activeAssignment.deadline || '22 Sep 2026'} • {activeAssignment.maxScore || 20} Marks
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <Link to={`/student/assignments/${activeAssignment.id || 'asg-4'}`}>
-                    <Button variant="outline" size="sm">
-                      Specs
-                    </Button>
-                  </Link>
-                  <Link to={heroActionLink}>
-                    <Button variant="primary" size="sm" icon={ArrowRight} iconPosition="right">
-                      {heroActionLabel}
-                    </Button>
-                  </Link>
-                </div>
+            {displayEntries.length === 0 ? (
+              <div className="p-6 rounded-2xl border border-dashed border-brand-border text-center space-y-1">
+                <p className="text-xs font-bold text-brand-text-primary">
+                  No published assignments yet
+                </p>
+                <p className="text-[11px] text-brand-text-secondary">
+                  Published assignments from your facilitator will appear here.
+                </p>
               </div>
+            ) : (
+              <div className="space-y-3">
+                {displayEntries.map(({ asg, action }) => {
+                  const primaryLabel =
+                    action.isSubmitted || action.hasDraft || action.isEvaluated
+                      ? action.label
+                      : 'Open Assignment';
+                  const primaryLink =
+                    action.isSubmitted || action.hasDraft || action.isEvaluated
+                      ? action.link
+                      : `/student/assignments/${asg.id}`;
+                  const primaryVariant = action.isSubmitted || action.hasDraft ? 'primary' : 'outline';
 
-              {/* Assignment 5 */}
-              <div className="p-4 rounded-2xl border border-brand-border bg-white hover:border-[#D5D5CE] transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-brand-text-primary">
-                      Design System & Component Library
-                    </span>
-                    <Badge variant="NOT_STARTED" size="sm">
-                      NOT STARTED
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] text-brand-text-secondary">
-                    UI/UX Design • Due: 05 Oct 2026 • 20 Marks
-                  </p>
-                </div>
-                <Link to={`/student/assignments/${asg5.id || 'asg-5'}`}>
-                  <Button variant="outline" size="sm" icon={ArrowRight} iconPosition="right">
-                    Open Assignment
-                  </Button>
-                </Link>
-              </div>
+                  return (
+                    <div
+                      key={asg.id}
+                      className={`p-4 rounded-2xl border border-brand-border bg-white transition-all grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_130px_auto] md:items-center gap-3 md:gap-4 shadow-2xs ${CLICKABLE_CARD_CLASSES}`}
+                      {...getInteractiveCardProps({
+                        onActivate: () => navigate(`/student/assignments/${asg.id}`),
+                        label: `Open assignment ${asg.title}`,
+                      })}
+                    >
+                      {/* 1. Assignment Information */}
+                      <div className="min-w-0 space-y-1">
+                        <h4 className="text-xs font-bold text-brand-text-primary leading-snug truncate">
+                          {asg.title}
+                        </h4>
+                        <p className="text-[11px] text-brand-text-secondary truncate">
+                          {asg.unitTitle || 'UI/UX Design'} • Due: {asg.dueDateFormatted || asg.dueDate || asg.deadline} • {asg.maxScore || asg.maxMarks || asg.totalMarks || 20} Marks
+                        </p>
+                      </div>
 
-              {/* Assignment 6 */}
-              <div className="p-4 rounded-2xl border border-brand-border bg-white hover:border-[#D5D5CE] transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-brand-text-primary">
-                      AI Landing Page You'd Ship
-                    </span>
-                    <Badge variant="NOT_STARTED" size="sm">
-                      NOT STARTED
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] text-brand-text-secondary">
-                    UI/UX Design • Due: 20 Oct 2026 • 25 Marks
-                  </p>
-                </div>
-                <Link to={`/student/assignments/${asg6.id || 'asg-6'}`}>
-                  <Button variant="outline" size="sm" icon={ArrowRight} iconPosition="right">
-                    Open Assignment
-                  </Button>
-                </Link>
+                      {/* 2. Status Column */}
+                      <div className="flex items-center md:justify-start">
+                        <Badge
+                          variant={action.badgeVariant}
+                          size="sm"
+                          dot={action.badgeVariant !== 'neutral'}
+                          className="whitespace-nowrap"
+                        >
+                          {action.badgeLabel}
+                        </Badge>
+                      </div>
+
+                      {/* 3. Actions Column */}
+                      <div className="flex flex-wrap sm:flex-nowrap items-center justify-start md:justify-end gap-2 md:min-w-[215px]">
+                        <Link to={`/student/assignments/${asg.id}`}>
+                          <Button variant="outline" size="sm" className="h-9 px-3 whitespace-nowrap">
+                            Specs
+                          </Button>
+                        </Link>
+                        <Link to={primaryLink}>
+                          <Button
+                            variant={primaryVariant}
+                            size="sm"
+                            icon={ArrowRight}
+                            iconPosition="right"
+                            className="h-9 px-3.5 whitespace-nowrap"
+                          >
+                            {primaryLabel}
+                          </Button>
+                        </Link>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
+            )}
           </Card>
         </div>
 
@@ -336,82 +399,55 @@ export const Dashboard = () => {
                 <TrendingUp className="w-4 h-4 text-brand-success" />
               </div>
 
-              {/* Score Trend Banner */}
-              <div className="p-3 bg-brand-blue-light/60 rounded-2xl border border-brand-blue/15 flex items-center justify-between text-xs">
-                <span className="font-semibold text-brand-blue">Score Progression:</span>
-                <span className="font-black text-brand-text-primary tracking-wider">
-                  15/20 → 17/20 → 18/20 (85% Avg)
-                </span>
-              </div>
-
-              {/* Evaluations List */}
-              <div className="space-y-2.5">
-                {/* Item 1 */}
-                <div className="p-3 bg-[#F9FAF9] rounded-xl border border-brand-border/80 flex items-center justify-between text-xs">
-                  <div className="space-y-0.5">
-                    <span className="font-bold text-brand-text-primary truncate block max-w-[170px]">
-                      Recreated a Real Screen
-                    </span>
-                    <div className="flex items-center gap-2 text-[10px] text-brand-text-secondary">
-                      <span>11 Sep 2026</span>
-                      <span>•</span>
-                      <Badge variant="PUBLISHED" size="sm">
-                        PUBLISHED
-                      </Badge>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-extrabold text-brand-blue text-sm">18 / 20</span>
-                    <Link to={`/student/evaluations/${eval1.evaluationId || eval1.id || 'eval-asg-3'}`} className="text-brand-blue font-semibold hover:underline text-[11px]">
-                      Inspect →
-                    </Link>
-                  </div>
+              {evaluatedSubmissions.length === 0 && !isStudentDemoSession() ? (
+                <div className="p-6 rounded-2xl border border-dashed border-brand-border text-center space-y-1">
+                  <p className="text-xs font-bold text-brand-text-primary">
+                    No published evaluations yet
+                  </p>
+                  <p className="text-[11px] text-brand-text-secondary">
+                    Finalized scores and mentor feedback will appear here once your submissions are evaluated.
+                  </p>
                 </div>
-
-                {/* Item 2 */}
-                <div className="p-3 bg-[#F9FAF9] rounded-xl border border-brand-border/80 flex items-center justify-between text-xs">
-                  <div className="space-y-0.5">
-                    <span className="font-bold text-brand-text-primary truncate block max-w-[170px]">
-                      Friction Map
-                    </span>
-                    <div className="flex items-center gap-2 text-[10px] text-brand-text-secondary">
-                      <span>26 Aug 2026</span>
-                      <span>•</span>
-                      <Badge variant="PUBLISHED" size="sm">
-                        PUBLISHED
-                      </Badge>
+              ) : (
+                <div className="space-y-2.5">
+                  {evaluatedSubmissions.slice(0, 3).map((evSub) => (
+                    <div
+                      key={evSub.id}
+                      className={`p-3 bg-[#F9FAF9] rounded-xl border border-brand-border/80 flex items-center justify-between text-xs gap-2 hover:bg-white ${CLICKABLE_CARD_CLASSES}`}
+                      {...getInteractiveCardProps({
+                        onActivate: () => navigate(`/student/evaluations/${evSub.evaluationId || evSub.id}`),
+                        label: `View evaluation for ${evSub.assignmentTitle}`,
+                      })}
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <span className="font-bold text-brand-text-primary truncate block">
+                          {evSub.assignmentTitle}
+                        </span>
+                        <div className="flex items-center gap-2 text-[10px] text-brand-text-secondary">
+                          <span>{evSub.submittedAtFormatted || 'Evaluated'}</span>
+                          <span>•</span>
+                          <Badge variant="PUBLISHED" size="sm">
+                            PUBLISHED
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {evSub.score !== null && evSub.score !== undefined && (
+                          <span className="font-extrabold text-brand-blue text-sm">
+                            {evSub.score} / {evSub.maxScore || 20}
+                          </span>
+                        )}
+                        <Link
+                          to={`/student/evaluations/${evSub.evaluationId || evSub.id}`}
+                          className="text-brand-blue font-semibold hover:underline text-[11px]"
+                        >
+                          Inspect →
+                        </Link>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-extrabold text-brand-blue text-sm">17 / 20</span>
-                    <Link to={`/student/evaluations/${eval2.evaluationId || eval2.id || 'eval-asg-2'}`} className="text-brand-blue font-semibold hover:underline text-[11px]">
-                      Inspect →
-                    </Link>
-                  </div>
+                  ))}
                 </div>
-
-                {/* Item 3 */}
-                <div className="p-3 bg-[#F9FAF9] rounded-xl border border-brand-border/80 flex items-center justify-between text-xs">
-                  <div className="space-y-0.5">
-                    <span className="font-bold text-brand-text-primary truncate block max-w-[170px]">
-                      UX Research & Personas
-                    </span>
-                    <div className="flex items-center gap-2 text-[10px] text-brand-text-secondary">
-                      <span>12 Aug 2026</span>
-                      <span>•</span>
-                      <Badge variant="PUBLISHED" size="sm">
-                        PUBLISHED
-                      </Badge>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-extrabold text-brand-blue text-sm">15 / 20</span>
-                    <Link to={`/student/evaluations/${eval3.evaluationId || eval3.id || 'eval-asg-1'}`} className="text-brand-blue font-semibold hover:underline text-[11px]">
-                      Inspect →
-                    </Link>
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
 
             <Link

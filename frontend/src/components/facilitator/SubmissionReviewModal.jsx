@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import FigmaIcon from '../ui/FigmaIcon';
+import StudentAvatar from '../ui/StudentAvatar';
 import { 
   X, 
   Award, 
@@ -22,6 +23,8 @@ import {
 } from 'lucide-react';
 import { evaluationApi } from '../../api/evaluationApi';
 import { submissionApi } from '../../api/submissionApi';
+import { rubricApi } from '../../api/rubricApi';
+import { isDemoSession } from '../../api/facilitatorApi';
 import { 
   getFacilitatorRubrics 
 } from '../../data/mockFacilitatorData';
@@ -32,28 +35,46 @@ export const SubmissionReviewModal = ({
   submission,
   onSubmissionUpdated
 }) => {
-  // Find linked rubric
-  const allRubrics = useMemo(() => getFacilitatorRubrics(), []);
+  // Find linked rubric (demo mode sync fallback; real mode fetches from API)
+  const allRubrics = useMemo(() => (isDemoSession() ? getFacilitatorRubrics() : []), []);
   const linkedRubric = useMemo(() => {
-    if (!submission) return allRubrics[0] || null;
-    return allRubrics.find(r => r.assignmentId === submission.assignmentId) || allRubrics[0] || null;
+    if (!submission || !isDemoSession()) return null;
+    const asgRubricId = submission.assignmentId?.rubricId || submission.rubricId;
+    return (
+      allRubrics.find(r => (asgRubricId && r.id === asgRubricId) || r.assignmentId === submission.assignmentId) ||
+      null
+    );
   }, [allRubrics, submission]);
 
   const [asyncRubric, setAsyncRubric] = useState(null);
 
   useEffect(() => {
-    if (!submission?.assignmentId) return;
+    const asgRubricId = submission?.assignmentId?.rubricId || submission?.rubricId;
+    const asgId = submission?.assignmentId?._id || submission?.assignmentId;
+    const lookupId = asgRubricId || asgId;
+    if (!lookupId || isDemoSession()) {
+      setAsyncRubric(null);
+      return;
+    }
     let isMounted = true;
-    rubricApi.getRubric(submission.assignmentId)
+    rubricApi.getRubric(lookupId)
       .then((r) => {
         if (isMounted && r) setAsyncRubric(r);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (isMounted && asgId && asgId !== lookupId) {
+          rubricApi.getRubric(asgId)
+            .then((r) => {
+              if (isMounted && r) setAsyncRubric(r);
+            })
+            .catch(() => {});
+        }
+      });
     return () => { isMounted = false; };
-  }, [submission?.assignmentId]);
+  }, [submission?.assignmentId, submission?.rubricId]);
 
   const activeRubric = asyncRubric || linkedRubric;
-  const criteria = activeRubric?.criteria || [];
+  const criteria = useMemo(() => activeRubric?.criteria || [], [activeRubric]);
 
   // Evaluation Form State
   const [criterionScores, setCriterionScores] = useState({});
@@ -70,13 +91,45 @@ export const SubmissionReviewModal = ({
   const [returnReason, setReturnReason] = useState('');
   const [alertMessage, setAlertMessage] = useState(null);
   const [isEditingEvaluated, setIsEditingEvaluated] = useState(false);
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
+  const [isFinalizing, setIsFinalizing] = useState(false);
+  const [isReturning, setIsReturning] = useState(false);
+  const [isRegeneratingAi, setIsRegeneratingAi] = useState(false);
+  const [isUploadingEvidence, setIsUploadingEvidence] = useState(false);
+  const [uploadError, setUploadError] = useState(null);
+  const [localAltEvidence, setLocalAltEvidence] = useState(null);
+  const evidenceFileInputRef = React.useRef(null);
+  const [loadedEval, setLoadedEval] = useState(null);
 
-  // Sync state if submission changes
+  useEffect(() => {
+    setLocalAltEvidence(submission?.alternativeEvidence || null);
+    setUploadError(null);
+  }, [submission?.id, submission?.alternativeEvidence]);
+
+  useEffect(() => {
+    if (!isOpen || !submission?.id || isDemoSession()) {
+      setLoadedEval(null);
+      return;
+    }
+    if (submission.evaluation && Array.isArray(submission.evaluation.criteriaBreakdown) && submission.evaluation.criteriaBreakdown.length > 0) {
+      setLoadedEval(submission.evaluation);
+      return;
+    }
+    let active = true;
+    evaluationApi.getSubmissionEvaluation(submission.id)
+      .then((ev) => {
+        if (active && ev) setLoadedEval(ev);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [isOpen, submission]);
+
+  // Sync state if submission or fetched evaluation changes
   useEffect(() => {
     if (submission) {
-      const ev = submission.evaluation || {};
-      let scores = ev.criterionScores || {};
-      let feedback = ev.criterionFeedback || {};
+      const ev = loadedEval || submission.evaluation || {};
+      let scores = ev.criterionScores ? { ...ev.criterionScores } : {};
+      let feedback = ev.criterionFeedback ? { ...ev.criterionFeedback } : {};
 
       if (Object.keys(scores).length === 0 && Array.isArray(ev.criteriaBreakdown) && ev.criteriaBreakdown.length > 0) {
         scores = {};
@@ -86,6 +139,19 @@ export const SubmissionReviewModal = ({
           if (key) {
             scores[key] = cb.score;
             feedback[key] = cb.feedback || '';
+          }
+        });
+      }
+
+      // Map criterion scores/feedback to activeRubric criterion IDs by name if needed
+      if (Array.isArray(criteria) && criteria.length > 0 && Array.isArray(ev.criteriaBreakdown)) {
+        criteria.forEach((crit) => {
+          const matchedCb = ev.criteriaBreakdown.find(
+            (cb) => cb.id === crit.id || (cb.name && crit.name && cb.name.toLowerCase() === crit.name.toLowerCase())
+          );
+          if (matchedCb) {
+            if (scores[crit.id] === undefined && matchedCb.score !== undefined) scores[crit.id] = matchedCb.score;
+            if (feedback[crit.id] === undefined && matchedCb.feedback !== undefined) feedback[crit.id] = matchedCb.feedback;
           }
         });
       }
@@ -101,7 +167,7 @@ export const SubmissionReviewModal = ({
       setAlertMessage(null);
       setIsEditingEvaluated(false);
     }
-  }, [submission]);
+  }, [submission, loadedEval, criteria]);
 
   // Calculate real-time total score from entered criterion scores
   const calculatedTotalScore = useMemo(() => {
@@ -111,21 +177,21 @@ export const SubmissionReviewModal = ({
     }, 0);
   }, [criterionScores]);
 
-  // Handle Escape key to close modal
+  // Handle Escape key to close modal (guard against closing mid-request)
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !isFinalizing && !isSavingDraft && !isReturning) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, isFinalizing, isSavingDraft, isReturning]);
 
   if (!isOpen || !submission) return null;
 
-  const maxTotalScore = linkedRubric?.totalMarks || submission.maxScore || 20;
+  const maxTotalScore = activeRubric?.totalMarks || submission.maxScore || 20;
 
   // Deliverables stats
   const deliverables = submission.deliverables || [];
@@ -163,6 +229,7 @@ export const SubmissionReviewModal = ({
 
   // Draft Save Handler
   const handleSaveDraft = async () => {
+    if (isSavingDraft || isFinalizing) return;
     const draftPayload = {
       criterionScores,
       criterionFeedback,
@@ -174,20 +241,32 @@ export const SubmissionReviewModal = ({
       criteria
     };
 
+    setIsSavingDraft(true);
+    setAlertMessage(null);
     try {
       const updated = await evaluationApi.saveEvaluationDraft(submission.id, draftPayload);
       if (updated) {
-        if (onSubmissionUpdated) onSubmissionUpdated(updated);
+        const mergedSubmission = updated.submissionId && updated.id !== submission.id
+          ? {
+              ...submission,
+              evaluationStatus: 'IN_REVIEW',
+              evaluationId: updated.evaluationId || updated.id,
+              evaluation: updated.evaluation || updated
+            }
+          : updated;
+        if (onSubmissionUpdated) await onSubmissionUpdated(mergedSubmission, { finalized: false });
         setAlertMessage({ type: 'success', text: 'Draft evaluation saved successfully. You can continue later.' });
-        setTimeout(() => setAlertMessage(null), 4000);
       }
     } catch (err) {
-      setAlertMessage({ type: 'warning', text: err.message || 'Failed to save evaluation draft' });
+      setAlertMessage({ type: 'warning', text: err.userFriendlyMessage || err.message || 'Failed to save evaluation draft' });
+    } finally {
+      setIsSavingDraft(false);
     }
   };
 
   // Finalize Handler
   const handleConfirmFinalize = async () => {
+    if (isFinalizing) return;
     const finalPayload = {
       criterionScores,
       criterionFeedback,
@@ -199,46 +278,187 @@ export const SubmissionReviewModal = ({
       criteria
     };
 
+    setIsFinalizing(true);
+    setAlertMessage(null);
     try {
-      const updated = await evaluationApi.finalizeEvaluation(submission.id, finalPayload);
-      if (updated) {
-        if (onSubmissionUpdated) onSubmissionUpdated(updated);
-        setShowFinalizeConfirm(false);
-        setIsEditingEvaluated(false);
-        setAlertMessage({ type: 'success', text: 'Evaluation finalized and results published!' });
-        setTimeout(() => setAlertMessage(null), 4000);
+      const saved = await evaluationApi.finalizeEvaluation(submission.id, finalPayload);
+      if (!saved) {
+        throw new Error('Evaluation finalization did not return a saved record.');
       }
+
+      let refreshedSub = null;
+      if (!isDemoSession()) {
+        try {
+          refreshedSub = await submissionApi.getSubmission(submission.id);
+        } catch {
+          refreshedSub = null;
+        }
+      }
+
+      const normalizedEval = saved.evaluation || saved;
+      const mergedSubmission = refreshedSub
+        ? {
+            ...refreshedSub,
+            evaluationStatus: 'EVALUATED',
+            status: 'PUBLISHED',
+            evaluationId: refreshedSub.evaluationId || normalizedEval?.id || saved.evaluationId,
+            score: refreshedSub.score ?? normalizedEval?.score ?? calculatedTotalScore,
+            evaluation: refreshedSub.evaluation || normalizedEval
+          }
+        : saved.submissionId && saved.id !== submission.id
+        ? {
+            ...submission,
+            evaluationStatus: 'EVALUATED',
+            status: 'PUBLISHED',
+            evaluationId: normalizedEval?.id || saved.evaluationId,
+            score: normalizedEval?.score ?? calculatedTotalScore,
+            evaluation: normalizedEval
+          }
+        : saved;
+
+      if (onSubmissionUpdated) {
+        await onSubmissionUpdated(mergedSubmission, {
+          finalized: true,
+          evaluation: normalizedEval
+        });
+      }
+
+      setShowFinalizeConfirm(false);
+      setIsEditingEvaluated(false);
+      onClose();
     } catch (err) {
-      setAlertMessage({ type: 'warning', text: err.message || 'Failed to finalize evaluation' });
+      setShowFinalizeConfirm(false);
+      setAlertMessage({
+        type: 'warning',
+        text: err.userFriendlyMessage || err.message || 'Failed to finalize evaluation. Your entered marks are preserved — please retry.'
+      });
+    } finally {
+      setIsFinalizing(false);
     }
   };
 
   // Return for revision handler
   const handleConfirmReturn = async () => {
+    if (isReturning) return;
     if (!returnReason.trim()) {
       alert('Please provide a reason for returning the submission.');
       return;
     }
 
+    setIsReturning(true);
     try {
       const updated = await submissionApi.returnSubmission(submission.id, returnReason);
       if (updated) {
-        if (onSubmissionUpdated) onSubmissionUpdated(updated);
+        if (onSubmissionUpdated) await onSubmissionUpdated(updated, { returned: true });
         setShowReturnPrompt(false);
         setAlertMessage({ type: 'warning', text: 'Submission returned to student for revision.' });
-        setTimeout(() => setAlertMessage(null), 4000);
       }
     } catch (err) {
-      setAlertMessage({ type: 'warning', text: err.message || 'Failed to return submission' });
+      setAlertMessage({ type: 'warning', text: err.userFriendlyMessage || err.message || 'Failed to return submission' });
+    } finally {
+      setIsReturning(false);
     }
   };
 
   const isEvaluated = submission.evaluationStatus === 'EVALUATED' && !isEditingEvaluated;
   const isReturned = submission.evaluationStatus === 'RETURNED';
 
+  const activeAltEvidence = localAltEvidence?.ok ? localAltEvidence : (submission?.alternativeEvidence?.ok ? submission.alternativeEvidence : null);
+
+  const handleRegenerateAiDraft = async () => {
+    if (!submission?.id || isRegeneratingAi || isUploadingEvidence || isEvaluated || isDemoSession()) return;
+    setIsRegeneratingAi(true);
+    setAlertMessage(null);
+    try {
+      const regenerated = await evaluationApi.generateAiDraft(submission.id, {
+        preferUploadedEvidence: Boolean(activeAltEvidence?.ok),
+      });
+      if (regenerated) {
+        setLoadedEval(regenerated);
+        if (onSubmissionUpdated) {
+          await onSubmissionUpdated({
+            ...submission,
+            alternativeEvidence: activeAltEvidence || submission.alternativeEvidence,
+            evaluation: regenerated,
+            aiSuggestedMarks: regenerated.aiSuggestedMarks,
+            evaluationStatus: submission.evaluationStatus === 'PENDING' ? 'AI_DRAFT_READY' : submission.evaluationStatus,
+          }, { finalized: false });
+        }
+        setAlertMessage({
+          type: 'success',
+          text: activeAltEvidence
+            ? 'AI draft regenerated using uploaded Figma plugin evidence.'
+            : 'AI draft regenerated using the evidence-first evaluation pipeline.',
+        });
+      }
+    } catch (err) {
+      setAlertMessage({ type: 'warning', text: err.userFriendlyMessage || err.message || 'Failed to regenerate AI draft' });
+    } finally {
+      setIsRegeneratingAi(false);
+    }
+  };
+
+  const handleUploadAlternativeEvidence = async (event) => {
+    const file = event.target?.files?.[0];
+    if (event.target) event.target.value = '';
+    if (!file || !submission?.id || isUploadingEvidence || isRegeneratingAi || isEvaluated || isDemoSession()) return;
+
+    setIsUploadingEvidence(true);
+    setUploadError(null);
+    setAlertMessage(null);
+
+    let uploaded = null;
+    try {
+      uploaded = await submissionApi.uploadAlternativeEvidence(submission.id, file);
+    } catch (uploadErr) {
+      const msg = uploadErr.userFriendlyMessage || uploadErr.message || 'Failed to upload alternative evidence package';
+      setUploadError(msg);
+      setAlertMessage({ type: 'warning', text: msg });
+      setIsUploadingEvidence(false);
+      return;
+    }
+
+    const nextAlt = uploaded?.alternativeEvidence || null;
+    if (nextAlt) {
+      setLocalAltEvidence(nextAlt);
+      if (onSubmissionUpdated) {
+        await onSubmissionUpdated({
+          ...submission,
+          alternativeEvidence: nextAlt,
+        }, { finalized: false });
+      }
+    }
+
+    setIsUploadingEvidence(false);
+    setIsRegeneratingAi(true);
+    try {
+      const regenerated = await evaluationApi.generateAiDraft(submission.id, { preferUploadedEvidence: true });
+      if (regenerated) {
+        setLoadedEval(regenerated);
+        if (onSubmissionUpdated) {
+          await onSubmissionUpdated({
+            ...submission,
+            alternativeEvidence: nextAlt || activeAltEvidence,
+            evaluation: regenerated,
+            aiSuggestedMarks: regenerated.aiSuggestedMarks,
+            evaluationStatus: submission.evaluationStatus === 'PENDING' ? 'AI_DRAFT_READY' : submission.evaluationStatus,
+          }, { finalized: false });
+        }
+      }
+      setAlertMessage({ type: 'success', text: `Uploaded "${nextAlt?.provenance?.fileName || file.name}" and regenerated AI advisory.` });
+    } catch (aiErr) {
+      setAlertMessage({
+        type: 'warning',
+        text: `Evidence package "${nextAlt?.provenance?.fileName || file.name}" was saved, but AI regeneration failed: ${aiErr.userFriendlyMessage || aiErr.message || 'Unknown error'}`,
+      });
+    } finally {
+      setIsRegeneratingAi(false);
+    }
+  };
+
   return (
     <div 
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onClick={(e) => { if (e.target === e.currentTarget && !isFinalizing && !isSavingDraft && !isReturning) onClose(); }}
       className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/45 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200"
     >
       <div className="bg-white rounded-3xl border border-brand-border shadow-2xl w-full max-w-6xl my-4 sm:my-8 overflow-hidden flex flex-col max-h-[92vh]">
@@ -264,10 +484,11 @@ export const SubmissionReviewModal = ({
             {/* Student & Status Info */}
             <div className="flex flex-wrap items-center gap-3 pt-0.5">
               <div className="flex items-center gap-2.5">
-                <img 
-                  src={submission.studentAvatar} 
-                  alt={submission.studentName}
-                  className="w-7 h-7 rounded-full object-cover border border-brand-border"
+                <StudentAvatar
+                  name={submission.studentName}
+                  src={submission.studentAvatar}
+                  sizeClass="w-7 h-7"
+                  textClass="text-[10px]"
                 />
                 <div>
                   <h2 className="text-base sm:text-lg font-bold text-brand-text-primary leading-tight">
@@ -482,16 +703,276 @@ export const SubmissionReviewModal = ({
               </div>
             )}
 
-            {/* AI-Assisted Advisory Placeholder (Requirement 14) */}
-            <div className="p-4 bg-gradient-to-br from-indigo-50/60 to-purple-50/40 rounded-2xl border border-indigo-100 space-y-2 text-xs">
-              <div className="flex items-center gap-2 text-indigo-950 font-bold">
-                <Sparkles className="w-4 h-4 text-indigo-600" />
-                <span>AI-Assisted Analysis (Upcoming Engine)</span>
-              </div>
-              <p className="text-[11px] text-indigo-900/80 leading-relaxed">
-                AI automated heuristic analysis and auto-layout token compliance will display advisory insights here. Human facilitators maintain 100% authority over final marks.
-              </p>
-            </div>
+            {/* AI-Assisted Evidence Advisory Panel */}
+            {(() => {
+              const aiEval = loadedEval || submission?.evaluation || null;
+              const aiFb = aiEval?.aiFeedback || {};
+              const inspectionState = aiFb.inspectionState || aiEval?.inspectionMetadata?.inspectionState || '';
+              const sysLimits = Array.isArray(aiFb.systemLimitations) ? aiFb.systemLimitations : [];
+              const claims = Array.isArray(aiFb.studentClaims) ? aiFb.studentClaims : [];
+              const verifiedStrengths = Array.isArray(aiFb.strengths) ? aiFb.strengths : [];
+              const gaps = Array.isArray(aiFb.missingRequirements) ? aiFb.missingRequirements : [];
+              const improvements = Array.isArray(aiFb.improvements) ? aiFb.improvements : [];
+              const criterionObs = Array.isArray(aiFb.criterionObservations) ? aiFb.criterionObservations : [];
+              const coverage = aiFb.coverageSummary || null;
+              const relevance = aiFb.relevanceAssessment || null;
+              const completionStatus = aiFb.completionStatus || aiFb.completionAssessment?.completionStatus || null;
+              const qualityStatus = aiFb.qualityStatus || aiFb.qualityAssessment?.qualityStatus || null;
+              const isLegacyDraft = Boolean(
+                aiEval &&
+                !isEvaluated &&
+                (aiEval.isLegacyDraft || (!coverage && (aiEval.pipelineVersion || 1) < 2))
+              );
+
+              return (
+                <div className="p-4 bg-gradient-to-br from-indigo-50/50 to-slate-50/70 rounded-2xl border border-indigo-100 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-indigo-950 font-bold">
+                      <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <span>Evidence-Grounded AI Advisory</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {aiEval?.inspectionMetadata?.evidenceSource === 'figma_plugin_upload' && (
+                        <span
+                          title={aiEval.inspectionMetadata?.provenance?.extractedAt ? `Externally supplied Figma plugin export (${new Date(aiEval.inspectionMetadata.provenance.extractedAt).toLocaleString()})` : 'Externally supplied Figma plugin export'}
+                          className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-violet-50 border border-violet-200 text-violet-800"
+                        >
+                          Plugin Upload (Externally Supplied)
+                        </span>
+                      )}
+                      {aiEval?.inspectionMetadata?.cacheHit && (
+                        <span
+                          title={aiEval.inspectionMetadata?.provenance?.originalInspectedAt ? `Cached from ${new Date(aiEval.inspectionMetadata.provenance.originalInspectedAt).toLocaleString()}` : 'Reused compatible cached Figma evidence'}
+                          className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-800"
+                        >
+                          {aiEval.inspectionMetadata?.evidenceSource === 'persisted_submission_evidence' ? 'Cached (Prior Inspection)' : 'Cached Evidence'}
+                        </span>
+                      )}
+                      {inspectionState && (
+                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-indigo-900">
+                          {inspectionState.replace(/_/g, ' ')}
+                        </span>
+                      )}
+                      {!isEvaluated && !isDemoSession() && (
+                        <>
+                          <input
+                            ref={evidenceFileInputRef}
+                            type="file"
+                            accept=".zip,.json"
+                            onChange={handleUploadAlternativeEvidence}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => evidenceFileInputRef.current?.click()}
+                            disabled={isUploadingEvidence || isRegeneratingAi}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border text-[10px] font-bold disabled:opacity-50 ${
+                              activeAltEvidence
+                                ? 'border-emerald-200 text-emerald-800 hover:bg-emerald-50'
+                                : 'border-violet-200 text-violet-800 hover:bg-violet-50'
+                            }`}
+                          >
+                            {isUploadingEvidence ? 'Uploading...' : (activeAltEvidence ? 'Replace Evidence' : 'Upload Alternative Evidence')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleRegenerateAiDraft}
+                            disabled={isRegeneratingAi || isUploadingEvidence}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-indigo-200 text-[10px] font-bold text-indigo-800 hover:bg-indigo-50 disabled:opacity-50"
+                          >
+                            <RotateCcw className={`w-3 h-3 ${isRegeneratingAi ? 'animate-spin' : ''}`} />
+                            {isRegeneratingAi ? 'Regenerating...' : (aiEval ? 'Regenerate AI Draft' : 'Generate AI Draft')}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {(activeAltEvidence || uploadError || isUploadingEvidence) && (
+                    <div className={`p-2.5 rounded-xl border text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                      isUploadingEvidence
+                        ? 'bg-amber-50 border-amber-200 text-amber-900'
+                        : uploadError
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    }`}>
+                      <div>
+                        <span className="font-bold">
+                          {isUploadingEvidence
+                            ? 'Uploading Evidence Package...'
+                            : uploadError
+                            ? `Upload Failed: ${uploadError}`
+                            : 'Evidence Uploaded'}
+                        </span>
+                        {activeAltEvidence && !uploadError && (
+                          <span className="block text-[10px] text-emerald-800 mt-0.5">
+                            {activeAltEvidence.provenance?.fileName || 'Plugin package'} • {activeAltEvidence.provenance?.frameCount ?? activeAltEvidence.evidence?.summary?.totalFramesCount ?? 0} frames • {activeAltEvidence.provenance?.screenshotCount ?? activeAltEvidence.evidence?.renderedImagesCount ?? 0} PNGs
+                            {activeAltEvidence.provenance?.uploadedAt ? ` • Uploaded ${new Date(activeAltEvidence.provenance.uploadedAt).toLocaleString()}` : ''}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {isLegacyDraft && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-semibold text-[11px]">
+                      Legacy AI draft — generated before the evidence-first pipeline upgrade. Click &ldquo;Regenerate AI Draft&rdquo; to re-evaluate with verified Figma inspection.
+                    </div>
+                  )}
+
+                  {relevance?.relevanceStatus && relevance.relevanceStatus !== 'RELEVANT' && relevance.reason && (
+                    <div className={`p-2.5 rounded-xl border font-semibold text-[11px] ${
+                      relevance.relevanceStatus === 'UNRELATED'
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}>
+                      Assignment Relevance ({relevance.relevanceStatus.replace(/_/g, ' ')}): {relevance.reason}
+                    </div>
+                  )}
+
+                      {!aiEval ? (
+                    <p className="text-[11px] text-indigo-900/80 leading-relaxed">
+                      No AI pre-review generated for this submission yet. Facilitators retain full authority to enter manual marks and finalize directly.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5 text-[11px]">
+                      {/* Independent Classifications & AI vs Facilitator Score Comparison */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-brand-text-secondary block">
+                            AI Suggested Marks
+                          </span>
+                          <span className="text-xs font-black text-indigo-950">
+                            {aiEval.aiSuggestedMarks !== null && aiEval.aiSuggestedMarks !== undefined
+                              ? `${aiEval.aiSuggestedMarks} / ${aiEval.maxScore || maxTotalScore} pts`
+                              : 'Abstained'}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-brand-text-secondary block">
+                            Assignment Relevance
+                          </span>
+                          <span className={`text-xs font-bold ${
+                            relevance?.relevanceStatus === 'UNRELATED'
+                              ? 'text-red-700'
+                              : relevance?.relevanceStatus === 'RELEVANT'
+                              ? 'text-emerald-700'
+                              : 'text-amber-800'
+                          }`}>
+                            {(relevance?.relevanceStatus || 'UNSPECIFIED').replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-brand-text-secondary block">
+                            Completion Status
+                          </span>
+                          <span className={`text-xs font-bold ${
+                            completionStatus === 'COMPLETED'
+                              ? 'text-emerald-700'
+                              : completionStatus === 'NOT_STARTED'
+                              ? 'text-red-700'
+                              : 'text-amber-800'
+                          }`}>
+                            {(completionStatus || 'UNSPECIFIED').replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-indigo-100">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-brand-text-secondary block">
+                            Quality Status
+                          </span>
+                          <span className={`text-xs font-bold ${
+                            qualityStatus === 'HIGH_QUALITY' || qualityStatus === 'GOOD'
+                              ? 'text-emerald-700'
+                              : qualityStatus === 'POOR'
+                              ? 'text-red-700'
+                              : 'text-amber-800'
+                          }`}>
+                            {(qualityStatus || 'UNSPECIFIED').replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                      </div>
+
+                      {coverage?.status === 'UNABLE_TO_ASSESS' && (
+                        <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-semibold">
+                          Unable to assess — manual verification required. AI abstained from scoring without verified artifact evidence.
+                        </div>
+                      )}
+                      {inspectionState === 'VERIFIED_EMPTY' && (
+                        <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-900 font-semibold">
+                          Verified empty artifact: no meaningful Figma/FigJam board content was found.
+                        </div>
+                      )}
+                      {sysLimits.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-white border border-amber-200 text-amber-900">
+                          <span className="font-bold block text-[10px] uppercase tracking-wider text-amber-700 mb-0.5">
+                            System / Integration Limitation
+                          </span>
+                          {sysLimits[0]}
+                        </div>
+                      )}
+                      {verifiedStrengths.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-white border border-emerald-200">
+                          <span className="font-bold block text-[10px] uppercase tracking-wider text-emerald-700 mb-1">
+                            Verified Strengths
+                          </span>
+                          <ul className="space-y-0.5 text-brand-text-primary">
+                            {verifiedStrengths.map((s, i) => <li key={i}>• {s}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                      {claims.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-white border border-brand-border">
+                          <span className="font-bold block text-[10px] uppercase tracking-wider text-brand-text-secondary mb-1">
+                            Student-Reported Claims (Unverified)
+                          </span>
+                          <ul className="space-y-0.5 text-brand-text-secondary">
+                            {claims.map((c, i) => <li key={i} className="break-all">• {c}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                      {gaps.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-white border border-brand-border">
+                          <span className="font-bold block text-[10px] uppercase tracking-wider text-amber-800 mb-1">
+                            Missing Deliverables &amp; Gaps
+                          </span>
+                          <ul className="space-y-0.5 text-amber-950">
+                            {gaps.map((g, i) => <li key={i}>• {g}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                      {improvements.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-white border border-indigo-100">
+                          <span className="font-bold block text-[10px] uppercase tracking-wider text-indigo-800 mb-1">
+                            Actionable Improvements &amp; Deficiencies
+                          </span>
+                          <ul className="space-y-0.5 text-brand-text-primary">
+                            {improvements.map((imp, i) => <li key={i}>• {imp}</li>)}
+                          </ul>
+                        </div>
+                      )}
+                      {criterionObs.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-white border border-brand-border space-y-1.5">
+                          <span className="font-bold block text-[10px] uppercase tracking-wider text-brand-text-secondary">
+                            Criterion-Specific AI Observations
+                          </span>
+                          {criterionObs.map((obs, idx) => (
+                            <div key={idx} className="pt-1 first:pt-0 border-t first:border-t-0 border-brand-border/60">
+                              <span className="font-bold text-brand-text-primary block">{obs.criterionName} ({obs.status})</span>
+                              {Array.isArray(obs.observations) && obs.observations[0] && (
+                                <p className="text-brand-text-secondary">• {obs.observations[0]}</p>
+                              )}
+                              {Array.isArray(obs.suggestions) && obs.suggestions[0] && (
+                                <p className="text-indigo-800">→ {obs.suggestions[0]}</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* ============================================================ */}
@@ -506,7 +987,7 @@ export const SubmissionReviewModal = ({
                     Rubric Evaluation Framework
                   </span>
                   <h3 className="text-sm font-bold text-brand-text-primary mt-0.5">
-                    {linkedRubric?.title || 'Assignment Evaluation Rubric'}
+                    {activeRubric?.title || 'Assignment Evaluation Rubric'}
                   </h3>
                 </div>
 
@@ -727,9 +1208,10 @@ export const SubmissionReviewModal = ({
                       size="sm"
                       icon={Save}
                       iconPosition="left"
+                      disabled={isSavingDraft || isFinalizing}
                       onClick={handleSaveDraft}
                     >
-                      Save Draft
+                      {isSavingDraft ? 'Saving...' : 'Save Draft'}
                     </Button>
 
                     <Button
@@ -737,10 +1219,11 @@ export const SubmissionReviewModal = ({
                       size="sm"
                       icon={Send}
                       iconPosition="left"
+                      disabled={isFinalizing || isSavingDraft}
                       onClick={() => setShowFinalizeConfirm(true)}
                       className="font-bold shadow-sm"
                     >
-                      Finalize Evaluation
+                      {isFinalizing ? 'Finalizing...' : 'Finalize Evaluation'}
                     </Button>
                   </>
                 )}
@@ -788,6 +1271,7 @@ export const SubmissionReviewModal = ({
               <Button
                 variant="ghost"
                 size="sm"
+                disabled={isFinalizing}
                 onClick={() => setShowFinalizeConfirm(false)}
               >
                 Cancel
@@ -795,10 +1279,11 @@ export const SubmissionReviewModal = ({
               <Button
                 variant="primary"
                 size="sm"
+                disabled={isFinalizing}
                 onClick={handleConfirmFinalize}
                 className="font-bold"
               >
-                Confirm & Publish Result
+                {isFinalizing ? 'Publishing...' : 'Confirm & Publish Result'}
               </Button>
             </div>
           </div>

@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import studentApi from '../../api/studentApi';
 import UnitCard from '../../components/student/UnitCard';
 import { CardSkeleton } from '../../components/ui/Skeleton';
-import { ArrowLeft, BookOpen, Layers } from 'lucide-react';
+import EmptyState from '../../components/ui/EmptyState';
+import { ArrowLeft, BookOpen, Layers, AlertCircle } from 'lucide-react';
 import Card from '../../components/ui/Card';
 
 export const CourseDetails = () => {
@@ -11,33 +12,65 @@ export const CourseDetails = () => {
   const [course, setCourse] = useState(null);
   const [submissions, setSubmissions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const requestIdRef = useRef(0);
 
-  useEffect(() => {
-    const fetchCourse = async () => {
-      try {
-        setLoading(true);
-        const [courseRes, subRes] = await Promise.all([
-          studentApi.getCourse(courseId),
-          studentApi.getStudentSubmissions()
-        ]);
+  const fetchCourse = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    try {
+      setLoading(true);
+      setError(null);
+      const [courseRes, subRes] = await Promise.all([
+        studentApi.getCourse(courseId),
+        studentApi.getStudentSubmissions()
+      ]);
+      if (reqId === requestIdRef.current) {
         setCourse(courseRes.data);
         setSubmissions(subRes.data || []);
-      } catch (err) {
-        console.error('Error fetching course:', err);
-      } finally {
-        setLoading(false);
       }
-    };
-
-    fetchCourse();
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setError(err?.userFriendlyMessage || err?.message || 'Unable to load course details');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setLoading(false);
+    }
   }, [courseId]);
 
-  if (loading || !course) {
+  useEffect(() => {
+    fetchCourse();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchCourse]);
+
+  if (loading) {
     return (
       <div className="space-y-6">
         <div className="h-24 bg-white rounded-2xl animate-pulse" />
         <CardSkeleton />
         <CardSkeleton />
+      </div>
+    );
+  }
+
+  if (error || !course) {
+    return (
+      <div className="space-y-6">
+        <div>
+          <Link
+            to="/student/courses"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Courses</span>
+          </Link>
+        </div>
+        <EmptyState
+          icon={AlertCircle}
+          title="Unable to load course"
+          description={error || 'Course details could not be found.'}
+          actionLabel="Retry"
+          onAction={fetchCourse}
+        />
       </div>
     );
   }
@@ -51,7 +84,7 @@ export const CourseDetails = () => {
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>← Back to Courses</span>
+          <span>Back to Courses</span>
         </Link>
       </div>
 
@@ -126,10 +159,10 @@ export const CourseDetails = () => {
           <div className="p-4 bg-[#F9FAF9] rounded-2xl border border-brand-border/60 space-y-1">
             <span className="text-[11px] font-bold text-brand-text-secondary uppercase">Progress Information</span>
             <p className="text-xs text-brand-text-primary">
-              <strong>3 Units</strong> completed and evaluated. Unit 4 is active for submission.
+              <strong>{course.completedUnits || 0} of {course.totalUnits || course.units?.length || 6} Units</strong> completed.
             </p>
             <p className="text-[11px] text-brand-success font-semibold">
-              On track for cohort portfolio graduation.
+              {course.cohort || 'Cohort 4'} curriculum track.
             </p>
           </div>
         </div>
@@ -145,7 +178,7 @@ export const CourseDetails = () => {
             </h2>
           </div>
           <span className="text-xs text-brand-text-secondary">
-            Each unit contains an associated studio assignment for evaluation
+            Explore curriculum units and their published studio assignments.
           </span>
         </div>
 

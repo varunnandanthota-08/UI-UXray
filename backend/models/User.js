@@ -26,6 +26,20 @@ const userSchema = new mongoose.Schema(
       enum: ['student', 'facilitator'],
       required: true,
     },
+    courseId: {
+      type: String,
+      trim: true,
+      default: 'course-uiux-101',
+    },
+    cohort: {
+      type: String,
+      trim: true,
+      default: 'Cohort 4',
+    },
+    enrolledCourseIds: {
+      type: [String],
+      default: ['course-uiux-101'],
+    },
     createdAt: {
       type: Date,
       default: Date.now,

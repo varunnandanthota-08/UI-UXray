@@ -44,6 +44,21 @@ const submissionSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    screenshots: {
+      type: [
+        {
+          url: { type: String, trim: true },
+          dataUrl: { type: String },
+          mimeType: { type: String, trim: true },
+          caption: { type: String, trim: true },
+        },
+      ],
+      default: [],
+    },
+    alternativeEvidence: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     status: {
       type: String,
       enum: ['draft', 'submitted', 'processing', 'ai_review_complete', 'facilitator_review', 'evaluated'],

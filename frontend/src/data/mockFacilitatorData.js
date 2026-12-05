@@ -3,6 +3,8 @@
  * FE-1 Facilitator Portal Data Foundation
  */
 
+import { CANONICAL_COURSES } from './curriculum';
+
 export const mockFacilitatorUser = {
   id: 'fac-001',
   facilitatorId: 'FAC-2026-001',
@@ -20,23 +22,7 @@ export const mockFacilitatorUser = {
   }
 };
 
-export const mockFacilitatorCourses = [
-  {
-    id: 'course-uiux-101',
-    title: 'UI/UX Product Design',
-    code: 'BC-UIUX-101',
-    cohort: 'Cohort 4',
-    totalUnits: 6,
-    units: [
-      { id: 'unit-1', unitNumber: 1, title: 'Generative User Research & Problem Discovery' },
-      { id: 'unit-2', unitNumber: 2, title: 'Information Architecture & Journey Mapping' },
-      { id: 'unit-3', unitNumber: 3, title: 'Visual Design Rigor & Pixel Recreation' },
-      { id: 'unit-4', unitNumber: 4, title: 'Interactive Prototyping & Motion Easing' },
-      { id: 'unit-5', unitNumber: 5, title: 'Design Systems & Component Libraries' },
-      { id: 'unit-6', unitNumber: 6, title: 'AI Product Design & Capstone' },
-    ]
-  }
-];
+export const mockFacilitatorCourses = CANONICAL_COURSES;
 
 export const initialFacilitatorAssignments = [
   {

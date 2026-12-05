@@ -207,11 +207,12 @@ test('Evaluation Preparer Service Suite', async (t) => {
       mode: 'heuristic',
     })
 
-    assert.strictEqual(draft.inspectionMetadata.status, 'failed')
+    assert.strictEqual(draft.inspectionMetadata.status, 'inaccessible')
     assert.strictEqual(draft.evidenceSummary, null)
     assert.strictEqual(draft.criteriaResults[0].automatedStatus, 'INSUFFICIENT_EVIDENCE')
-    assert.match(draft.criteriaResults[0].automatedNotes, /Automated inspection unavailable/i)
-    assert.match(draft.criteriaResults[0].automatedNotes, /No evidence fabricated/i)
+    assert.strictEqual(draft.criteriaResults[0].assessable, false)
+    assert.strictEqual(draft.criteriaResults[0].awardedMarks, null)
+    assert.match(draft.criteriaResults[0].automatedNotes, /Unable to assess/i)
   })
 
   await t.test('6. Canva link submission detects guidance and does not claim Figma inspection', async () => {
@@ -223,10 +224,11 @@ test('Evaluation Preparer Service Suite', async (t) => {
       mode: 'heuristic',
     })
 
-    assert.strictEqual(draft.inspectionMetadata.status, 'not_applicable')
+    assert.strictEqual(draft.inspectionMetadata.status, 'unsupported')
     assert.strictEqual(draft.evidenceSummary, null)
-    assert.strictEqual(draft.criteriaResults[0].automatedStatus, 'PARTIAL')
-    assert.strictEqual(draft.criteriaResults[0].automatedNotes, CANVA_GUIDANCE_MESSAGE)
+    assert.strictEqual(draft.criteriaResults[0].automatedStatus, 'INSUFFICIENT_EVIDENCE')
+    assert.strictEqual(draft.criteriaResults[0].assessable, false)
+    assert.strictEqual(draft.criteriaResults[0].awardedMarks, null)
     assert.ok(draft.aiFeedback.missingRequirements.includes(CANVA_GUIDANCE_MESSAGE))
   })
 
@@ -282,14 +284,15 @@ test('Evaluation Preparer Service Suite', async (t) => {
     })
 
     assert.strictEqual(draft.status, 'ai_review_complete')
-    assert.strictEqual(draft.inspectionMetadata.status, 'failed')
+    assert.strictEqual(draft.inspectionMetadata.status, 'inaccessible')
 
-    // Criterion 1 (UI Screen Auto-Layout - Figma dependent) must be overridden by backend guardrail:
+    // Criterion 1 (UI Screen Auto-Layout - Figma dependent) must abstain without fabricated score:
     const c1 = draft.criteriaResults[0]
     assert.strictEqual(c1.automatedStatus, 'INSUFFICIENT_EVIDENCE')
-    assert.ok(c1.awardedMarks <= 4)
-    assert.match(c1.automatedNotes, /Evidence Grounding Enforcement/i)
-    assert.match(c1.automatedNotes, /inspection unavailable/i)
+    assert.strictEqual(c1.assessable, false)
+    assert.strictEqual(c1.awardedMarks, null)
+    assert.match(c1.automatedNotes, /Unable to assess/i)
+    assert.strictEqual(draft.aiSuggestedMarks, null)
 
     // Criterion 2 (User Flow & Journey Mapping - text research based) must PRESERVE genuine evaluation!
     const c2 = draft.criteriaResults[1]
@@ -342,9 +345,10 @@ test('Evaluation Preparer Service Suite', async (t) => {
       geminiService,
     })
 
-    // UI criterion must be enforced to PARTIAL with awardedMarks <= 5 and Canva guidance
-    assert.strictEqual(draft.criteriaResults[0].automatedStatus, 'PARTIAL')
-    assert.ok(draft.criteriaResults[0].awardedMarks <= 5)
+    // UI criterion without uploaded screenshots must abstain with INSUFFICIENT_EVIDENCE (no fabricated score)
+    assert.strictEqual(draft.criteriaResults[0].automatedStatus, 'INSUFFICIENT_EVIDENCE')
+    assert.strictEqual(draft.criteriaResults[0].assessable, false)
+    assert.strictEqual(draft.criteriaResults[0].awardedMarks, null)
     assert.match(draft.criteriaResults[0].automatedNotes, /Canva links cannot be inspected directly/i)
 
     // User flow criterion must retain its genuine score

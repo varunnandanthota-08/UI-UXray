@@ -1,19 +1,22 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import FilterToolbar from '../../components/ui/FilterToolbar';
 import { assignmentApi } from '../../api/assignmentApi';
 import { rubricApi } from '../../api/rubricApi';
 import { submissionApi } from '../../api/submissionApi';
 import { evaluationApi } from '../../api/evaluationApi';
 import { batchApi } from '../../api/batchApi';
+import { isDemoSession } from '../../api/facilitatorApi';
+import { computeCriterionAttainment } from '../../utils/analyticsHelpers';
+import { CANONICAL_COURSES } from '../../data/curriculum';
 import {
   getFacilitatorAssignments,
   getFacilitatorRubrics,
   getFacilitatorSubmissions,
   getFacilitatorEvaluations,
-  getFacilitatorBatches,
-  mockFacilitatorCourses
+  getFacilitatorBatches
 } from '../../data/mockFacilitatorData';
 import {
   CheckCircle2,
@@ -24,45 +27,54 @@ import {
   Award,
   FileText,
   Info,
-  Search,
-  Filter
+  Search
 } from 'lucide-react';
 
 export const FacilitatorAnalytics = () => {
-  // Load core datasets from facilitator storage/mock
-  const [assignments, setAssignments] = useState(getFacilitatorAssignments);
-  const [rubrics, setRubrics] = useState(getFacilitatorRubrics);
-  const [submissions, setSubmissions] = useState(getFacilitatorSubmissions);
-  const [evaluations, setEvaluations] = useState(getFacilitatorEvaluations);
-  const [batches, setBatches] = useState(getFacilitatorBatches);
-  const courses = mockFacilitatorCourses;
+  const isDemo = isDemoSession();
+  const [assignments, setAssignments] = useState(() => (isDemo ? getFacilitatorAssignments() : []));
+  const [rubrics, setRubrics] = useState(() => (isDemo ? getFacilitatorRubrics() : []));
+  const [submissions, setSubmissions] = useState(() => (isDemo ? getFacilitatorSubmissions() : []));
+  const [evaluations, setEvaluations] = useState(() => (isDemo ? getFacilitatorEvaluations() : []));
+  const [batches, setBatches] = useState(() => (isDemo ? getFacilitatorBatches() : []));
+  const [isLoading, setIsLoading] = useState(!isDemo);
+  const [apiError, setApiError] = useState(null);
+  const courses = CANONICAL_COURSES;
+  const requestIdRef = useRef(0);
 
   // Sync data via API adapter
-  useEffect(() => {
-    let isMounted = true;
-    const fetchAnalyticsDatasets = async () => {
-      try {
-        const [asgs, rubs, subs, evals, bats] = await Promise.all([
-          assignmentApi.getAssignments(),
-          rubricApi.getRubrics(),
-          submissionApi.getSubmissions(),
-          evaluationApi.getEvaluations(),
-          batchApi.getBatches()
-        ]);
-        if (isMounted) {
-          if (asgs) setAssignments(asgs);
-          if (rubs) setRubrics(rubs);
-          if (subs) setSubmissions(subs);
-          if (evals) setEvaluations(evals);
-          if (bats) setBatches(bats);
-        }
-      } catch {
-        // Safe fallback retained
+  const fetchAnalyticsDatasets = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!isDemoSession()) setIsLoading(true);
+    setApiError(null);
+    try {
+      const [asgs, rubs, subs, evals, bats] = await Promise.all([
+        assignmentApi.getAssignments(),
+        rubricApi.getRubrics(),
+        submissionApi.getSubmissions(),
+        evaluationApi.getEvaluations(),
+        batchApi.getBatches()
+      ]);
+      if (reqId === requestIdRef.current) {
+        setAssignments(Array.isArray(asgs) ? asgs : []);
+        setRubrics(Array.isArray(rubs) ? rubs : []);
+        setSubmissions(Array.isArray(subs) ? subs : []);
+        setEvaluations(Array.isArray(evals) ? evals : []);
+        setBatches(Array.isArray(bats) ? bats : []);
       }
-    };
-    fetchAnalyticsDatasets();
-    return () => { isMounted = false; };
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setApiError(err.userFriendlyMessage || err.message || 'Failed to load analytics data');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchAnalyticsDatasets();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchAnalyticsDatasets]);
 
   // Filter States
   const [selectedCourseId, setSelectedCourseId] = useState('ALL');
@@ -210,52 +222,17 @@ export const FacilitatorAnalytics = () => {
     if (filteredAssignments.length === 0 || rubrics.length === 0) return [];
 
     return filteredAssignments.map(asg => {
-      const linkedRubric = rubrics.find(r => r.assignmentId === asg.id) || rubrics[0];
+      const linkedRubric =
+        rubrics.find(r => (asg.rubricId && r.id === asg.rubricId) || r.assignmentId === asg.id) || null;
       if (!linkedRubric || !linkedRubric.criteria) return null;
 
       // Find evaluations for this assignment
       const asgEvals = filteredEvaluations.filter(e => e.assignmentId === asg.id);
 
-      // Compute average per criterion
-      const criteriaAttainment = linkedRubric.criteria.map(crit => {
-        const scores = asgEvals
-          .map(e => e.criterionScores ? e.criterionScores[crit.id] : null)
-          .filter(s => typeof s === 'number');
-
-        const avgScore = scores.length > 0
-          ? scores.reduce((a, b) => a + b, 0) / scores.length
-          : null;
-
-        const maxPoints = crit.points || crit.maxScore || 5;
-        const attainmentPct = avgScore !== null && maxPoints > 0
-          ? Math.round((avgScore / maxPoints) * 100)
-          : null;
-
-        let attainmentLabel = 'No data';
-        let attainmentVariant = 'neutral';
-        if (attainmentPct !== null) {
-          if (attainmentPct >= 85) {
-            attainmentLabel = 'Higher average attainment';
-            attainmentVariant = 'emerald';
-          } else if (attainmentPct >= 70) {
-            attainmentLabel = 'Balanced attainment';
-            attainmentVariant = 'blue';
-          } else {
-            attainmentLabel = 'Frequently lower-scoring criterion';
-            attainmentVariant = 'warning';
-          }
-        }
-
-        return {
-          id: crit.id,
-          title: crit.title || crit.name,
-          maxPoints,
-          avgScore: avgScore !== null ? avgScore.toFixed(1) : null,
-          attainmentPct,
-          attainmentLabel,
-          attainmentVariant
-        };
-      });
+      // Compute average per criterion using authoritative rubric or finalized snapshot maxMarks
+      const criteriaAttainment = linkedRubric.criteria.map(crit =>
+        computeCriterionAttainment({ criterion: crit, evaluations: asgEvals })
+      );
 
       return {
         assignmentId: asg.id,
@@ -302,6 +279,19 @@ export const FacilitatorAnalytics = () => {
         </div>
       </div>
 
+      {/* API Notice / Error Banner */}
+      {apiError && (
+        <div className="flex items-center justify-between gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{apiError}</span>
+          </div>
+          <Button variant="outline" size="sm" icon={RotateCcw} iconPosition="left" onClick={fetchAnalyticsDatasets}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Human Assessment Authority Notice Banner */}
       <div className="p-4 rounded-2xl bg-[#EEF2FF] border border-[#C7D2FE] flex items-start gap-3.5 shadow-sm">
         <div className="w-8 h-8 rounded-xl bg-brand-blue flex items-center justify-center shrink-0 mt-0.5 text-white shadow-soft">
@@ -322,77 +312,80 @@ export const FacilitatorAnalytics = () => {
       </div>
 
       {/* Lightweight Filters Bar */}
-      <Card className="p-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-brand-text-secondary font-bold">
-            <Filter className="w-3.5 h-3.5 text-brand-blue" />
-            <span>Filter Cohort Data:</span>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 flex-1 max-w-4xl">
-            {/* Course Filter */}
-            <select
-              value={selectedCourseId}
-              onChange={(e) => {
-                setSelectedCourseId(e.target.value);
-                setSelectedUnitId('ALL');
-              }}
-              aria-label="Filter Course"
-              className="px-3 py-2 rounded-xl border border-brand-border bg-[#FBFBFA] font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue"
-            >
-              <option value="ALL">All Courses</option>
-              {courses.map(c => (
-                <option key={c.id} value={c.id}>{c.title}</option>
-              ))}
-            </select>
-
-            {/* Unit Filter */}
-            <select
-              value={selectedUnitId}
-              onChange={(e) => setSelectedUnitId(e.target.value)}
-              aria-label="Filter Unit"
-              className="px-3 py-2 rounded-xl border border-brand-border bg-[#FBFBFA] font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue"
-            >
-              <option value="ALL">All Units</option>
-              {availableUnits.map(u => (
-                <option key={u.id} value={u.id}>Unit {u.unitNumber}: {u.title}</option>
-              ))}
-            </select>
-
-            {/* Assignment Filter */}
-            <select
-              value={selectedAssignmentId}
-              onChange={(e) => setSelectedAssignmentId(e.target.value)}
-              aria-label="Filter Assignment"
-              className="px-3 py-2 rounded-xl border border-brand-border bg-[#FBFBFA] font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue"
-            >
-              <option value="ALL">All Assignments</option>
-              {assignments.map(a => (
-                <option key={a.id} value={a.id}>{a.sprint}: {a.title}</option>
-              ))}
-            </select>
-
-            {/* Status Filter */}
-            <select
-              value={selectedStatus}
-              onChange={(e) => setSelectedStatus(e.target.value)}
-              aria-label="Filter Status"
-              className="px-3 py-2 rounded-xl border border-brand-border bg-[#FBFBFA] font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue"
-            >
-              <option value="ALL">All Evaluation Statuses</option>
-              <option value="PENDING_REVIEW">Pending Review</option>
-              <option value="IN_REVIEW">In Review</option>
-              <option value="EVALUATED">Finalized / Evaluated</option>
-              <option value="RETURNED">Returned for Revisions</option>
-              <option value="RE_EVALUATION_REQUESTED">Re-Evaluation Requested</option>
-              <option value="RE_EVALUATED">Re-Evaluated</option>
-            </select>
-          </div>
-        </div>
-      </Card>
+      <FilterToolbar
+        selects={[
+          {
+            key: 'course',
+            ariaLabel: 'Filter Course',
+            value: selectedCourseId,
+            onChange: (val) => {
+              setSelectedCourseId(val);
+              setSelectedUnitId('ALL');
+            },
+            className: 'flex-1 min-w-[160px]',
+            options: [
+              { value: 'ALL', label: 'All Courses' },
+              ...courses.map((c) => ({ value: c.id, label: c.title })),
+            ],
+          },
+          {
+            key: 'unit',
+            ariaLabel: 'Filter Unit',
+            value: selectedUnitId,
+            onChange: setSelectedUnitId,
+            className: 'flex-1 min-w-[160px]',
+            options: [
+              { value: 'ALL', label: 'All Units' },
+              ...availableUnits.map((u) => ({ value: u.id, label: `Unit ${u.unitNumber}: ${u.title}` })),
+            ],
+          },
+          {
+            key: 'assignment',
+            ariaLabel: 'Filter Assignment',
+            value: selectedAssignmentId,
+            onChange: setSelectedAssignmentId,
+            className: 'flex-1 min-w-[180px]',
+            options: [
+              { value: 'ALL', label: 'All Assignments' },
+              ...assignments.map((a) => ({ value: a.id, label: `${a.sprint}: ${a.title}` })),
+            ],
+          },
+          {
+            key: 'status',
+            ariaLabel: 'Filter Status',
+            value: selectedStatus,
+            onChange: setSelectedStatus,
+            className: 'flex-1 min-w-[170px]',
+            options: [
+              { value: 'ALL', label: 'All Evaluation Statuses' },
+              { value: 'PENDING_REVIEW', label: 'Pending Review' },
+              { value: 'IN_REVIEW', label: 'In Review' },
+              { value: 'EVALUATED', label: 'Finalized / Evaluated' },
+              { value: 'RETURNED', label: 'Returned for Revisions' },
+              { value: 'RE_EVALUATION_REQUESTED', label: 'Re-Evaluation Requested' },
+              { value: 'RE_EVALUATED', label: 'Re-Evaluated' },
+            ],
+          },
+        ]}
+        hasActiveFilters={
+          selectedCourseId !== 'ALL' ||
+          selectedUnitId !== 'ALL' ||
+          selectedAssignmentId !== 'ALL' ||
+          selectedStatus !== 'ALL'
+        }
+        onResetFilters={() => {
+          setSelectedCourseId('ALL');
+          setSelectedUnitId('ALL');
+          setSelectedAssignmentId('ALL');
+          setSelectedStatus('ALL');
+        }}
+        resultCount={filteredSubmissions.length}
+        totalCount={submissions.length}
+        resultLabel="cohort submissions"
+      />
 
       {/* 1. Overview Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 md:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         <Card className="p-4 bg-white border border-brand-border">
           <div className="flex items-center justify-between gap-1 mb-1">
             <span className="text-[11px] font-bold uppercase tracking-wider text-brand-text-secondary">
@@ -400,9 +393,13 @@ export const FacilitatorAnalytics = () => {
             </span>
             <FileText className="w-3.5 h-3.5 text-brand-blue" />
           </div>
-          <p className="text-2xl font-black text-brand-text-primary">
-            {filteredAssignments.length}
-          </p>
+          {isLoading ? (
+            <div className="h-8 w-12 rounded bg-[#EFEFEA] animate-pulse my-1" />
+          ) : (
+            <p className="text-2xl font-black text-brand-text-primary">
+              {filteredAssignments.length}
+            </p>
+          )}
           <span className="text-[10px] text-brand-text-secondary mt-0.5 block">
             Cohort 4 Active Sprints
           </span>
@@ -415,9 +412,13 @@ export const FacilitatorAnalytics = () => {
             </span>
             <Inbox className="w-3.5 h-3.5 text-brand-blue" />
           </div>
-          <p className="text-2xl font-black text-brand-text-primary">
-            {totalSubmissions}
-          </p>
+          {isLoading ? (
+            <div className="h-8 w-12 rounded bg-[#EFEFEA] animate-pulse my-1" />
+          ) : (
+            <p className="text-2xl font-black text-brand-text-primary">
+              {totalSubmissions}
+            </p>
+          )}
           <span className="text-[10px] text-brand-text-secondary mt-0.5 block">
             Deliverables Received
           </span>
@@ -430,9 +431,13 @@ export const FacilitatorAnalytics = () => {
             </span>
             <AlertCircle className="w-3.5 h-3.5 text-brand-warning" />
           </div>
-          <p className="text-2xl font-black text-brand-warning">
-            {pendingCount}
-          </p>
+          {isLoading ? (
+            <div className="h-8 w-12 rounded bg-[#EFEFEA] animate-pulse my-1" />
+          ) : (
+            <p className="text-2xl font-black text-brand-warning">
+              {pendingCount}
+            </p>
+          )}
           <span className="text-[10px] text-brand-text-secondary mt-0.5 block">
             Awaiting Final Score
           </span>
@@ -445,11 +450,15 @@ export const FacilitatorAnalytics = () => {
             </span>
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
           </div>
-          <p className="text-2xl font-black text-emerald-600">
-            {evaluatedCount}
-          </p>
+          {isLoading ? (
+            <div className="h-8 w-12 rounded bg-[#EFEFEA] animate-pulse my-1" />
+          ) : (
+            <p className="text-2xl font-black text-emerald-600">
+              {evaluatedCount}
+            </p>
+          )}
           <span className="text-[10px] text-emerald-600 font-semibold mt-0.5 block">
-            {evaluationCompletionRate}% Finalized
+            {isLoading ? 'Syncing...' : `${evaluationCompletionRate}% Finalized`}
           </span>
         </Card>
 
@@ -460,9 +469,13 @@ export const FacilitatorAnalytics = () => {
             </span>
             <Award className="w-3.5 h-3.5 text-brand-blue" />
           </div>
-          <p className="text-2xl font-black text-brand-blue">
-            {reEvalCount}
-          </p>
+          {isLoading ? (
+            <div className="h-8 w-12 rounded bg-[#EFEFEA] animate-pulse my-1" />
+          ) : (
+            <p className="text-2xl font-black text-brand-blue">
+              {reEvalCount}
+            </p>
+          )}
           <span className="text-[10px] text-brand-text-secondary mt-0.5 block">
             Appeals / Resolved
           </span>
@@ -475,9 +488,13 @@ export const FacilitatorAnalytics = () => {
             </span>
             <Sparkles className="w-3.5 h-3.5 text-purple-600" />
           </div>
-          <p className="text-2xl font-black text-purple-600">
-            {completedBatchesCount}
-          </p>
+          {isLoading ? (
+            <div className="h-8 w-12 rounded bg-[#EFEFEA] animate-pulse my-1" />
+          ) : (
+            <p className="text-2xl font-black text-purple-600">
+              {completedBatchesCount}
+            </p>
+          )}
           <span className="text-[10px] text-brand-text-secondary mt-0.5 block">
             AI Pre-Review Batches
           </span>
@@ -602,7 +619,7 @@ export const FacilitatorAnalytics = () => {
                 Breakdown of active submission states across the cohort.
               </p>
             </div>
-            <Badge variant="neutral" size="sm">{totalSubmissions} Total</Badge>
+            <Badge variant="neutral" size="sm" className="whitespace-nowrap shrink-0">{totalSubmissions} Total</Badge>
           </div>
 
           {totalSubmissions === 0 ? (
@@ -897,23 +914,29 @@ export const FacilitatorAnalytics = () => {
                 <div className="space-y-3 pt-1">
                   {r.criteria.map((crit) => (
                     <div key={crit.id} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
                           <span className="font-bold text-brand-text-primary">{crit.title}</span>
                           {crit.attainmentPct !== null && (
                             <Badge
                               variant={crit.attainmentVariant === 'warning' ? 'warning' : crit.attainmentVariant === 'emerald' ? 'success' : 'soft'}
                               size="sm"
+                              className="whitespace-nowrap shrink-0"
                             >
                               {crit.attainmentLabel}
                             </Badge>
                           )}
                         </div>
-                        <div className="font-semibold text-brand-text-primary">
-                          {crit.avgScore !== null ? (
+                        <div className="font-semibold text-brand-text-primary shrink-0">
+                          {crit.avgScore !== null && crit.maxPoints !== null ? (
                             <span>
                               {crit.avgScore} / {crit.maxPoints} pts{' '}
                               <span className="text-brand-text-secondary font-normal">({crit.attainmentPct}%)</span>
+                            </span>
+                          ) : crit.avgScore !== null ? (
+                            <span>
+                              {crit.avgScore} pts{' '}
+                              <span className="text-brand-text-secondary font-normal">(Max marks unavailable)</span>
                             </span>
                           ) : (
                             <span className="text-brand-text-secondary italic">Awaiting evaluations</span>

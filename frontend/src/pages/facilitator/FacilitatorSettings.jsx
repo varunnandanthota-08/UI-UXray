@@ -1,14 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
 import { useFacilitatorAuth } from '../../context/FacilitatorAuthContext';
 import { profileApi } from '../../api/profileApi';
+import { isDemoSession } from '../../api/facilitatorApi';
 import {
-  getFacilitatorSettings,
-  saveFacilitatorSettings,
-  resetFacilitatorSettings
+  DEFAULT_FACILITATOR_SETTINGS,
+  getFacilitatorSettings
 } from '../../data/mockFacilitatorData';
 import {
   User,
@@ -32,30 +32,62 @@ import {
 export const FacilitatorSettings = () => {
   const navigate = useNavigate();
   const { facilitator, logout, updateProfile } = useFacilitatorAuth();
+  const isDemo = isDemoSession();
 
-  // Settings state initialized from localStorage/API
-  const [settings, setSettings] = useState(getFacilitatorSettings);
+  const buildInitialSettings = useCallback(() => {
+    if (isDemo) return getFacilitatorSettings();
+    const defaults = JSON.parse(JSON.stringify(DEFAULT_FACILITATOR_SETTINGS));
+    return {
+      ...defaults,
+      profile: {
+        name: facilitator?.name || '',
+        email: facilitator?.email || '',
+        role: facilitator?.role || 'Lead Design Facilitator',
+        cohort: facilitator?.cohort || 'Cohort 4 • UI/UX Product Design',
+        organization: facilitator?.organization || 'Barabari Collective Design Studio',
+        bio: facilitator?.bio || '',
+        officeHours: facilitator?.officeHours || '',
+        avatar: facilitator?.avatar || ''
+      }
+    };
+  }, [isDemo, facilitator]);
 
-  useEffect(() => {
-    let isMounted = true;
-    profileApi.getSettings().then(data => {
-      if (isMounted && data) setSettings(data);
-    }).catch(() => {});
-    return () => { isMounted = false; };
-  }, []);
+  // Settings state initialized cleanly without demo mock user in real mode
+  const [settings, setSettings] = useState(buildInitialSettings);
+  const requestIdRef = useRef(0);
+
   const [activeTab, setActiveTab] = useState('profile'); // 'profile', 'evaluation', 'notifications', 'interface', 'security', 'help'
   const [isSavedNoticeVisible, setIsSavedNoticeVisible] = useState(false);
   const [isResetConfirmOpen, setIsResetConfirmOpen] = useState(false);
   const [profileForm, setProfileForm] = useState(() => ({
-    name: settings.profile?.name || facilitator?.name || 'Rohan Mehta',
-    email: settings.profile?.email || facilitator?.email || 'rohan.mehta@barabaricollective.in',
-    role: settings.profile?.role || facilitator?.role || 'Lead Design Facilitator',
-    cohort: settings.profile?.cohort || facilitator?.cohort || 'Cohort 4 • UI/UX Product Design',
+    name: settings.profile?.name || '',
+    email: settings.profile?.email || '',
+    role: settings.profile?.role || 'Lead Design Facilitator',
+    cohort: settings.profile?.cohort || 'Cohort 4 • UI/UX Product Design',
     organization: settings.profile?.organization || 'Barabari Collective Design Studio',
-    bio: settings.profile?.bio || facilitator?.bio || '',
-    officeHours: settings.profile?.officeHours || 'Tuesdays & Thursdays, 4:00 PM – 6:00 PM IST',
-    avatar: settings.profile?.avatar || facilitator?.avatar || ''
+    bio: settings.profile?.bio || '',
+    officeHours: settings.profile?.officeHours || '',
+    avatar: settings.profile?.avatar || ''
   }));
+
+  useEffect(() => {
+    const reqId = ++requestIdRef.current;
+    profileApi.getSettings().then(data => {
+      if (reqId !== requestIdRef.current || !data) return;
+      setSettings(data);
+      setProfileForm({
+        name: data.profile?.name || facilitator?.name || '',
+        email: data.profile?.email || facilitator?.email || '',
+        role: data.profile?.role || facilitator?.role || 'Lead Design Facilitator',
+        cohort: data.profile?.cohort || facilitator?.cohort || 'Cohort 4 • UI/UX Product Design',
+        organization: data.profile?.organization || 'Barabari Collective Design Studio',
+        bio: data.profile?.bio || facilitator?.bio || '',
+        officeHours: data.profile?.officeHours || '',
+        avatar: data.profile?.avatar || facilitator?.avatar || ''
+      });
+    }).catch(() => {});
+    return () => { requestIdRef.current += 1; };
+  }, [facilitator]);
 
   // Flash saved feedback
   const triggerSavedFeedback = () => {
@@ -75,7 +107,7 @@ export const FacilitatorSettings = () => {
           [key]: !prev.evaluation[key]
         }
       };
-      saveFacilitatorSettings(updated);
+      profileApi.saveSettings(updated);
       triggerSavedFeedback();
       return updated;
     });
@@ -90,7 +122,7 @@ export const FacilitatorSettings = () => {
           defaultView: view
         }
       };
-      saveFacilitatorSettings(updated);
+      profileApi.saveSettings(updated);
       triggerSavedFeedback();
       return updated;
     });
@@ -106,7 +138,7 @@ export const FacilitatorSettings = () => {
           [key]: !prev.notifications[key]
         }
       };
-      saveFacilitatorSettings(updated);
+      profileApi.saveSettings(updated);
       triggerSavedFeedback();
       return updated;
     });
@@ -122,14 +154,14 @@ export const FacilitatorSettings = () => {
           [key]: value
         }
       };
-      saveFacilitatorSettings(updated);
+      profileApi.saveSettings(updated);
       triggerSavedFeedback();
       return updated;
     });
   };
 
   // Handle Profile Save
-  const handleSaveProfile = (e) => {
+  const handleSaveProfile = async (e) => {
     e.preventDefault();
     const updatedSettings = {
       ...settings,
@@ -137,7 +169,7 @@ export const FacilitatorSettings = () => {
         ...profileForm
       }
     };
-    saveFacilitatorSettings(updatedSettings);
+    await profileApi.saveSettings(updatedSettings);
     setSettings(updatedSettings);
     if (updateProfile) {
       updateProfile(profileForm);
@@ -146,8 +178,8 @@ export const FacilitatorSettings = () => {
   };
 
   // Handle Reset Preferences
-  const handleConfirmReset = () => {
-    const resetted = resetFacilitatorSettings();
+  const handleConfirmReset = async () => {
+    const resetted = await profileApi.resetSettings();
     setSettings(resetted);
     setProfileForm({
       name: resetted.profile.name,

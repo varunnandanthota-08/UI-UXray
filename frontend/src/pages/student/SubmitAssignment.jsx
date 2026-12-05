@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import studentApi from '../../api/studentApi';
+import studentApi, { isStudentDemoSession } from '../../api/studentApi';
 import Button from '../../components/ui/Button';
 import Badge from '../../components/ui/Badge';
 import { CardSkeleton } from '../../components/ui/Skeleton';
@@ -33,29 +33,51 @@ export const SubmitAssignment = () => {
   const [submissionResult, setSubmissionResult] = useState(null);
   const [submitError, setSubmitError] = useState(null);
 
-  // Form State
-  const [figmaUrl, setFigmaUrl] = useState('https://www.figma.com/proto/barabari-prototype-demo-ananya');
-  const [artifactValues, setArtifactValues] = useState({
-    prototypeOverview: 'Designed an interactive bottom-sheet checkout sheet with spring-based motion curve to guide users through item customization.',
-    motionType: 'Smart Animate Ease-Out 300ms on Bottom Sheet & Card Expansion',
-    interactiveState: 'Active tab pill toggle + validated primary CTA button state',
-    figJamUrl: 'https://www.figma.com/board/sample-figjam-user-flow',
-    personaDoc: 'Target Persona: High-intent mobile shopper needing frictionless payment.',
-    interviewSurprises: 'Users expected back button on modal to save unsaved draft states automatically.',
-    userFlowDoc: 'Core purchase funnel: Discovery -> Customization Drawer -> Confirmation.',
-    journeyMapDoc: 'Emotional friction hotspot identified at checkout step 2.',
-    recreatedScreenName: 'Linear Mobile App - Issue Details Screen',
-    autoLayoutNotes: '100% nested auto-layout with min-width tags and 8px grid tokens.',
-  });
+  // Form State (initialize empty in real mode; only populate sample demo values in explicit demo session)
+  const isDemo = isStudentDemoSession();
+  const [figmaUrl, setFigmaUrl] = useState(() => (
+    isDemo ? 'https://www.figma.com/proto/barabari-prototype-demo-ananya' : ''
+  ));
+  const [artifactValues, setArtifactValues] = useState(() => (
+    isDemo
+      ? {
+          prototypeOverview: 'Designed an interactive bottom-sheet checkout sheet with spring-based motion curve to guide users through item customization.',
+          motionType: 'Smart Animate Ease-Out 300ms on Bottom Sheet & Card Expansion',
+          interactiveState: 'Active tab pill toggle + validated primary CTA button state',
+          figJamUrl: 'https://www.figma.com/board/sample-figjam-user-flow',
+          personaDoc: 'Target Persona: High-intent mobile shopper needing frictionless payment.',
+          interviewSurprises: 'Users expected back button on modal to save unsaved draft states automatically.',
+          userFlowDoc: 'Core purchase funnel: Discovery -> Customization Drawer -> Confirmation.',
+          journeyMapDoc: 'Emotional friction hotspot identified at checkout step 2.',
+          recreatedScreenName: 'Linear Mobile App - Issue Details Screen',
+          autoLayoutNotes: '100% nested auto-layout with min-width tags and 8px grid tokens.',
+        }
+      : {
+          prototypeOverview: '',
+          motionType: '',
+          interactiveState: '',
+          figJamUrl: '',
+          personaDoc: '',
+          interviewSurprises: '',
+          userFlowDoc: '',
+          journeyMapDoc: '',
+          recreatedScreenName: '',
+          autoLayoutNotes: '',
+        }
+  ));
 
   // Track requirement completion checklist
-  const [completedReqMap, setCompletedReqMap] = useState({
-    'req-4-1': true, // Prototype Navigation
-    'req-4-2': true, // Visual Hierarchy
-    'req-4-3': true, // Interactive State
-    'req-4-4': false, // Micro-motion (incomplete)
-    'req-4-5': false  // Publication Link (incomplete)
-  });
+  const [completedReqMap, setCompletedReqMap] = useState(() => (
+    isDemo
+      ? {
+          'req-4-1': true,
+          'req-4-2': true,
+          'req-4-3': true,
+          'req-4-4': false,
+          'req-4-5': false
+        }
+      : {}
+  ));
 
   useEffect(() => {
     const fetchAssignmentAndDraft = async () => {
@@ -120,7 +142,7 @@ export const SubmitAssignment = () => {
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>← Back to Courses</span>
+            <span>Back to Courses</span>
           </Link>
         </div>
         <EmptyState
@@ -234,7 +256,7 @@ export const SubmitAssignment = () => {
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-text-secondary hover:text-brand-text-primary transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>← Back to Assignment</span>
+          <span>Back to Assignment</span>
         </Link>
 
         {step < 5 && (
@@ -265,7 +287,7 @@ export const SubmitAssignment = () => {
             <span className="text-[11px] font-bold text-brand-blue uppercase tracking-wider bg-brand-blue-light px-2.5 py-1 rounded-full">
               Guided Submission Workspace
             </span>
-            <h1 className="text-xl md:text-2xl font-black text-brand-text-primary mt-1.5">
+            <h1 className="text-2xl md:text-3xl font-black text-brand-text-primary tracking-tight mt-1.5">
               {assignment.title}
             </h1>
             <p className="text-xs text-brand-text-secondary mt-0.5">
@@ -602,21 +624,21 @@ export const SubmitAssignment = () => {
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <div className="flex items-center gap-1.5 text-brand-text-primary">
-                    <span className="text-brand-success font-bold">✓</span>
-                    <span>User Flow & Rationale ✓</span>
+                    <Check className="w-3.5 h-3.5 text-brand-success shrink-0" />
+                    <span>User Flow &amp; Rationale</span>
                   </div>
                   <div className="flex items-center gap-1.5 text-brand-text-primary">
-                    <span className="text-brand-success font-bold">✓</span>
-                    <span>Motion Transition ✓</span>
+                    <Check className="w-3.5 h-3.5 text-brand-success shrink-0" />
+                    <span>Motion Transition</span>
                   </div>
                   <div className="flex items-center gap-1.5 text-brand-text-primary">
-                    <span className="text-brand-success font-bold">✓</span>
-                    <span>Interactive State Decision ✓</span>
+                    <Check className="w-3.5 h-3.5 text-brand-success shrink-0" />
+                    <span>Interactive State Decision</span>
                   </div>
                   {artifactValues.figJamUrl && (
                     <div className="flex items-center gap-1.5 text-brand-text-primary">
-                      <span className="text-brand-success font-bold">✓</span>
-                      <span>Journey Map / FigJam ✓</span>
+                      <Check className="w-3.5 h-3.5 text-brand-success shrink-0" />
+                      <span>Journey Map / FigJam</span>
                     </div>
                   )}
                 </div>

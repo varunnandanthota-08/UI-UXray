@@ -1,11 +1,22 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 
 export const CourseCard = ({ course }) => {
+  const navigate = useNavigate();
+  const destination = `/student/courses/${course.id}`;
+
   return (
-    <Card hover className="flex flex-col justify-between h-full group">
+    <Card
+      hover
+      className={`flex flex-col justify-between h-full group ${CLICKABLE_CARD_CLASSES}`}
+      {...getInteractiveCardProps({
+        onActivate: () => navigate(destination),
+        label: `Open course ${course.title}`,
+      })}
+    >
       <div>
         <div className="flex items-start justify-between gap-3 mb-3">
           <span className="text-[11px] font-bold tracking-wider uppercase text-brand-blue bg-brand-blue-light px-2.5 py-1 rounded-full">

@@ -46,6 +46,23 @@ const reevaluationRequestSchema = new mongoose.Schema(
     reviewedAt: {
       type: Date,
     },
+    aiStatus: {
+      type: String,
+      enum: ['not_started', 'processing', 'completed', 'failed'],
+      default: 'not_started',
+    },
+    aiError: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    aiProcessedAt: {
+      type: Date,
+    },
+    aiAdvisory: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
   },
   { timestamps: true },
 )

@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>UI-UXray Evidence Extractor</title>
+  <style>
+    body { font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif; margin: 0; padding: 16px; background: #fbfbfa; color: #18181b; font-size: 12px; }
+    h1 { font-size: 15px; margin: 0 0 4px; }
+    p.sub { margin: 0 0 14px; color: #52525b; line-height: 1.4; }
+    .card { background: #fff; border: 1px solid #e4e4e7; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .stat { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px; }
+    .stat-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 700; display: block; }
+    .stat-val { font-size: 14px; font-weight: 700; color: #0f172a; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    button { cursor: pointer; border-radius: 8px; border: 1px solid #d4d4d8; padding: 9px 14px; font-weight: 600; font-size: 12px; background: #fff; color: #18181b; }
+    button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .warn { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; padding: 8px 10px; border-radius: 8px; margin-top: 8px; font-size: 11px; }
+    .err { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; padding: 8px 10px; border-radius: 8px; margin-bottom: 10px; font-size: 11px; }
+    ul { margin: 6px 0 0; padding-left: 16px; }
+  </style>
+</head>
+<body>
+  <h1>UI-UXray Evidence Extractor</h1>
+  <p class="sub">Extract structural metadata, prototype flows, and PNG screen exports directly from the open Figma Design file.</p>
+
+  <div id="errorBox" class="err" style="display:none;"></div>
+
+  <div class="card">
+    <div class="actions">
+      <button id="extractBtn" class="primary">Extract Evidence</button>
+      <button id="downloadZipBtn" disabled>Download Evidence (.zip)</button>
+      <button id="downloadJsonBtn" disabled>Download JSON</button>
+    </div>
+  </div>
+
+  <div id="summaryCard" class="card" style="display:none;">
+    <strong id="docTitle" style="display:block; margin-bottom:8px;"></strong>
+    <div class="grid">
+      <div class="stat"><span class="stat-label">Frames / Screens</span><span class="stat-val" id="statFrames">0</span></div>
+      <div class="stat"><span class="stat-label">Auto-Layout Frames</span><span class="stat-val" id="statAutoLayout">0</span></div>
+      <div class="stat"><span class="stat-label">Components / Instances</span><span class="stat-val" id="statComponents">0</span></div>
+      <div class="stat"><span class="stat-label">Prototype Connections</span><span class="stat-val" id="statProto">0</span></div>
+      <div class="stat"><span class="stat-label">PNG Screenshots</span><span class="stat-val" id="statShots">0</span></div>
+      <div class="stat"><span class="stat-label">Colors / Font Styles</span><span class="stat-val" id="statStyles">0</span></div>
+    </div>
+    <div id="limitationsBox" class="warn" style="display:none;"></div>
+  </div>
+
+  <script>
+    let lastPayload = null;
+
+    // CRC32 + Uncompressed ZIP builder (method 0 STORE) for offline-safe packaging
+    const crcTable = (() => {
+      const table = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        table[i] = c >>> 0;
+      }
+      return table;
+    })();
+
+    function crc32(bytes) {
+      let crc = 0xffffffff;
+      for (let i = 0; i < bytes.length; i++) {
+        crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+
+    function buildZip(entries) {
+      const encoder = new TextEncoder();
+      const localParts = [];
+      const centralParts = [];
+      let offset = 0;
+
+      for (const entry of entries) {
+        const nameBytes = encoder.encode(entry.name);
+        const data = entry.data;
+        const crc = crc32(data);
+
+        const local = new Uint8Array(30 + nameBytes.length);
+        const lv = new DataView(local.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0x0800, true);
+        lv.setUint16(8, 0, true); // STORE
+        lv.setUint16(10, 0, true);
+        lv.setUint16(12, 0, true);
+        lv.setUint32(14, crc, true);
+        lv.setUint32(18, data.length, true);
+        lv.setUint32(22, data.length, true);
+        lv.setUint16(26, nameBytes.length, true);
+        lv.setUint16(28, 0, true);
+        local.set(nameBytes, 30);
+
+        localParts.push(local, data);
+
+        const central = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(central.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0x0800, true);
+        cv.setUint16(10, 0, true);
+        cv.setUint16(12, 0, true);
+        cv.setUint16(14, 0, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, data.length, true);
+        cv.setUint32(24, data.length, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint16(30, 0, true);
+        cv.setUint16(32, 0, true);
+        cv.setUint16(34, 0, true);
+        cv.setUint16(36, 0, true);
+        cv.setUint32(38, 0, true);
+        cv.setUint32(42, offset, true);
+        central.set(nameBytes, 46);
+        centralParts.push(central);
+
+        offset += local.length + data.length;
+      }
+
+      const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(4, 0, true);
+      ev.setUint16(6, 0, true);
+      ev.setUint16(8, entries.length, true);
+      ev.setUint16(10, entries.length, true);
+      ev.setUint32(12, centralSize, true);
+      ev.setUint32(16, offset, true);
+      ev.setUint16(20, 0, true);
+
+      return new Blob([...localParts, ...centralParts, eocd], { type: 'application/zip' });
+    }
+
+    async function sha256Hex(bytes) {
+      if (!crypto || !crypto.subtle) return null;
+      const hashBuffer = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(hashBuffer)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function triggerDownload(blob, fileName) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    document.getElementById('extractBtn').onclick = () => {
+      document.getElementById('errorBox').style.display = 'none';
+      document.getElementById('extractBtn').disabled = true;
+      document.getElementById('extractBtn').textContent = 'Extracting...';
+      parent.postMessage({ pluginMessage: { type: 'EXTRACT_EVIDENCE' } }, '*');
+    };
+
+    document.getElementById('downloadZipBtn').onclick = async () => {
+      if (!lastPayload) return;
+      const encoder = new TextEncoder();
+      const manifestClone = JSON.parse(JSON.stringify(lastPayload.manifest));
+      const rawJsonBytes = encoder.encode(JSON.stringify(manifestClone));
+      const manifestHash = await sha256Hex(rawJsonBytes);
+      if (manifestHash) {
+        manifestClone.integrity = { manifestSha256: manifestHash };
+      }
+
+      const entries = [{ name: 'evidence.json', data: encoder.encode(JSON.stringify(manifestClone, null, 2)) }];
+      for (const shot of (lastPayload.screenshots || [])) {
+        entries.push({ name: 'screenshots/' + shot.fileName, data: new Uint8Array(shot.bytes) });
+      }
+      const slug = (manifestClone.metadata.documentName || 'figma-design').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
+      triggerDownload(buildZip(entries), `figma-evidence-${slug || 'package'}.zip`);
+    };
+
+    document.getElementById('downloadJsonBtn').onclick = async () => {
+      if (!lastPayload) return;
+      const encoder = new TextEncoder();
+      const manifestClone = JSON.parse(JSON.stringify(lastPayload.manifest));
+      const manifestHash = await sha256Hex(encoder.encode(JSON.stringify(manifestClone)));
+      if (manifestHash) {
+        manifestClone.integrity = { manifestSha256: manifestHash };
+      }
+      const slug = (manifestClone.metadata.documentName || 'figma-design').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
+      triggerDownload(new Blob([JSON.stringify(manifestClone, null, 2)], { type: 'application/json' }), `figma-evidence-${slug || 'package'}.json`);
+    };
+
+    window.onmessage = (event) => {
+      const msg = event.data && event.data.pluginMessage;
+      if (!msg) return;
+
+      document.getElementById('extractBtn').disabled = false;
+      document.getElementById('extractBtn').textContent = 'Extract Evidence';
+
+      if (msg.type === 'EXTRACTION_ERROR') {
+        const errBox = document.getElementById('errorBox');
+        errBox.textContent = msg.error || 'Failed to extract evidence.';
+        errBox.style.display = 'block';
+        return;
+      }
+
+      if (msg.type === 'EVIDENCE_EXTRACTED') {
+        lastPayload = msg;
+        const s = msg.manifest.evidence.summary;
+        document.getElementById('summaryCard').style.display = 'block';
+        document.getElementById('docTitle').textContent = `${msg.manifest.metadata.documentName} (${msg.manifest.metadata.pageCount} page${msg.manifest.metadata.pageCount === 1 ? '' : 's'})`;
+        document.getElementById('statFrames').textContent = s.totalFramesCount;
+        document.getElementById('statAutoLayout').textContent = s.autoLayoutFrameCount;
+        document.getElementById('statComponents').textContent = `${s.totalComponentsCount} / ${s.totalInstancesCount}`;
+        document.getElementById('statProto').textContent = s.prototypeConnectionCount;
+        document.getElementById('statShots').textContent = (msg.screenshots || []).length;
+        document.getElementById('statStyles').textContent = `${s.uniqueColorCount} / ${(s.typography || []).length}`;
+
+        const lims = [...(msg.manifest.limitations || []), ...(msg.manifest.unsupportedProperties || [])];
+        const limBox = document.getElementById('limitationsBox');
+        if (lims.length > 0) {
+          limBox.innerHTML = '<strong>Extraction Notes:</strong><ul>' + lims.map((l) => `<li>${l}</li>`).join('') + '</ul>';
+          limBox.style.display = 'block';
+        } else {
+          limBox.style.display = 'none';
+        }
+
+        document.getElementById('downloadZipBtn').disabled = false;
+        document.getElementById('downloadJsonBtn').disabled = false;
+      }
+    };
+  </script>
+</body>
+</html>

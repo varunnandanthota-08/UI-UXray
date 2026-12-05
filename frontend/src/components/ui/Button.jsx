@@ -10,6 +10,8 @@ export const Button = ({
   className = '',
   icon: Icon,
   iconPosition = 'left',
+  leftIcon = null,
+  rightIcon = null,
   ...props
 }) => {
   const baseStyles = 'inline-flex items-center justify-center font-medium transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed select-none active:scale-[0.98]';
@@ -28,7 +30,7 @@ export const Button = ({
     // Destructive
     danger: 'border border-brand-error/20 bg-brand-error-bg text-brand-error hover:bg-red-100 focus-visible:ring-brand-error rounded-xl font-medium',
     // Link
-    link: 'text-brand-blue hover:underline p-0 bg-transparent rounded-none font-semibold focus-visible:ring-0',
+    link: 'text-brand-blue hover:underline p-0 bg-transparent rounded-md font-semibold focus-visible:ring-brand-blue',
   };
 
   const sizes = {
@@ -50,9 +52,11 @@ export const Button = ({
         </>
       ) : (
         <>
+          {leftIcon && <span className="inline-flex shrink-0">{leftIcon}</span>}
           {Icon && iconPosition === 'left' && <Icon className="w-4 h-4 shrink-0" />}
           {children}
           {Icon && iconPosition === 'right' && <Icon className="w-4 h-4 shrink-0" />}
+          {rightIcon && <span className="inline-flex shrink-0">{rightIcon}</span>}
         </>
       )}
     </button>

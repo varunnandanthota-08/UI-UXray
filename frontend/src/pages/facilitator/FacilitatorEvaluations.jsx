@@ -1,42 +1,50 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { useSearchParams, Link, useNavigate } from 'react-router-dom';
 import Card from '../../components/ui/Card';
+import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/interactiveCard';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import FilterToolbar from '../../components/ui/FilterToolbar';
+import KpiCard from '../../components/ui/KpiCard';
 import EvaluationDetailModal from '../../components/facilitator/EvaluationDetailModal';
+import StudentAvatar from '../../components/ui/StudentAvatar';
 import { evaluationApi } from '../../api/evaluationApi';
 import { assignmentApi } from '../../api/assignmentApi';
+import { rubricApi } from '../../api/rubricApi';
+import { isDemoSession } from '../../api/facilitatorApi';
+import { CANONICAL_COURSES } from '../../data/curriculum';
 import { 
   getFacilitatorEvaluations, 
-  getFacilitatorAssignments, 
-  mockFacilitatorCourses 
+  getFacilitatorAssignments,
+  getFacilitatorRubrics
 } from '../../data/mockFacilitatorData';
 import { 
-  Search, 
   Calendar, 
   Award, 
-  X, 
-  LayoutGrid, 
-  List, 
   Layers, 
   RotateCcw, 
   Eye, 
   History, 
   ShieldCheck,
   AlertCircle,
-  ChevronDown
+  Sparkles
 } from 'lucide-react';
 
 export const FacilitatorEvaluations = () => {
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
   const assignmentIdParam = searchParams.get('assignmentId') || 'ALL';
   const statusParam = searchParams.get('status') || 'ALL';
 
   // State
-  const [evaluations, setEvaluations] = useState(getFacilitatorEvaluations);
-  const [assignments, setAssignments] = useState(getFacilitatorAssignments);
+  const isDemo = isDemoSession();
+  const [evaluations, setEvaluations] = useState(() => (isDemo ? getFacilitatorEvaluations() : []));
+  const [assignments, setAssignments] = useState(() => (isDemo ? getFacilitatorAssignments() : []));
+  const [rubrics, setRubrics] = useState(() => (isDemo ? getFacilitatorRubrics() : []));
+  const [isLoading, setIsLoading] = useState(!isDemo);
   const [apiError, setApiError] = useState(null);
-  const currentCourse = mockFacilitatorCourses[0];
+  const currentCourse = CANONICAL_COURSES[0];
+  const requestIdRef = useRef(0);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -47,27 +55,53 @@ export const FacilitatorEvaluations = () => {
   // Inspection Modal
   const [viewingEvaluation, setViewingEvaluation] = useState(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [aiRunningId, setAiRunningId] = useState(null);
+  const [aiRequestError, setAiRequestError] = useState(null);
+
+  const handleRunAiReevaluation = async (reqItem) => {
+    const requestId = reqItem?.reEvaluation?.id || reqItem?.submissionId || reqItem?.id;
+    if (!requestId || aiRunningId) return;
+    setAiRunningId(requestId);
+    setAiRequestError(null);
+    try {
+      await evaluationApi.runAiReevaluation(requestId);
+      await fetchData();
+    } catch (err) {
+      setAiRequestError(err?.userFriendlyMessage || err?.message || 'AI re-evaluation failed.');
+    } finally {
+      setAiRunningId(null);
+    }
+  };
 
   // Sync data via API adapter
-  useEffect(() => {
-    let isMounted = true;
-    const fetchData = async () => {
-      try {
-        const [evalsData, asgsData] = await Promise.all([
-          evaluationApi.getEvaluations(),
-          assignmentApi.getAssignments()
-        ]);
-        if (isMounted) {
-          if (evalsData) setEvaluations(evalsData);
-          if (asgsData) setAssignments(asgsData);
-        }
-      } catch (err) {
-        if (isMounted) setApiError(err.message || 'Failed to sync evaluations with server');
+  const fetchData = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+    if (!isDemoSession()) setIsLoading(true);
+    setApiError(null);
+    try {
+      const [evalsData, asgsData, rubsData] = await Promise.all([
+        evaluationApi.getEvaluations(),
+        assignmentApi.getAssignments(),
+        rubricApi.getRubrics()
+      ]);
+      if (reqId === requestIdRef.current) {
+        setEvaluations(Array.isArray(evalsData) ? evalsData : []);
+        setAssignments(Array.isArray(asgsData) ? asgsData : []);
+        setRubrics(Array.isArray(rubsData) ? rubsData : []);
       }
-    };
-    fetchData();
-    return () => { isMounted = false; };
+    } catch (err) {
+      if (reqId === requestIdRef.current) {
+        setApiError(err.userFriendlyMessage || err.message || 'Failed to sync evaluations with server');
+      }
+    } finally {
+      if (reqId === requestIdRef.current) setIsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchData();
+    return () => { requestIdRef.current += 1; };
+  }, [fetchData]);
 
   // Sync with URL query params
   useEffect(() => {
@@ -147,7 +181,7 @@ export const FacilitatorEvaluations = () => {
   const hasActiveFilters = searchQuery !== '' || selectedAssignment !== 'ALL' || selectedStatus !== 'ALL';
 
   return (
-    <div className="space-y-6 md:space-y-8">
+    <div className="space-y-4 md:space-y-5">
       {/* Top Page Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-2">
         <div>
@@ -177,12 +211,17 @@ export const FacilitatorEvaluations = () => {
 
       {/* API Notice / Error Banner if any */}
       {apiError && (
-        <div className="flex items-center justify-between p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
+        <div className="flex items-center justify-between gap-3 p-3.5 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-xs text-amber-700 animate-in fade-in">
           <div className="flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
             <span>{apiError}</span>
           </div>
-          <button onClick={() => setApiError(null)} className="text-amber-700 hover:text-amber-900 font-bold text-sm px-1.5">×</button>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button variant="outline" size="sm" icon={RotateCcw} iconPosition="left" onClick={fetchData}>
+              Retry
+            </Button>
+            <button onClick={() => setApiError(null)} className="text-amber-700 hover:text-amber-900 font-bold text-sm px-1.5">×</button>
+          </div>
         </div>
       )}
 
@@ -200,49 +239,43 @@ export const FacilitatorEvaluations = () => {
       </div>
 
       {/* Summary Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 md:gap-4">
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Evaluated Submissions
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-text-primary mt-2 block">
-            {totalCount}
-          </span>
-          <span className="text-[10px] text-brand-text-secondary font-medium mt-0.5 block">
-            {finalizedCount} finalized records
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Average Score
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-brand-blue mt-2 block">
-            {averageScore} <span className="text-xs font-normal text-brand-text-secondary">/ 20</span>
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Re-Evaluation Requests
-          </span>
-          <span className={`text-2xl md:text-3xl font-black mt-2 block ${reEvalRequestedCount > 0 ? 'text-purple-600' : 'text-brand-text-secondary'}`}>
-            {reEvalRequestedCount}
-          </span>
-        </div>
-
-        <div className="bg-white rounded-2xl border border-brand-border p-4 shadow-soft">
-          <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-            Re-Evaluated (Resolved)
-          </span>
-          <span className="text-2xl md:text-3xl font-black text-emerald-600 mt-2 block">
-            {reEvaluatedCount}
-          </span>
-        </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <KpiCard
+          label="Evaluated Submissions"
+          value={totalCount}
+          sublabel={`${finalizedCount} finalized records`}
+          isLoading={isLoading}
+        />
+        <KpiCard
+          label="Average Score"
+          value={totalCount > 0 ? `${averageScore} / 20` : '—'}
+          valueClassName="text-brand-blue"
+          isLoading={isLoading}
+        />
+        <KpiCard
+          label="Re-Evaluation Requests"
+          value={reEvalRequestedCount}
+          sublabel={selectedStatus === 'RE_EVALUATION_REQUESTED' ? 'Showing active' : 'Click to filter'}
+          valueClassName={reEvalRequestedCount > 0 ? 'text-purple-600' : 'text-brand-text-secondary'}
+          isLoading={isLoading}
+          onClick={() =>
+            handleStatusFilterChange(
+              selectedStatus === 'RE_EVALUATION_REQUESTED' ? 'ALL' : 'RE_EVALUATION_REQUESTED'
+            )
+          }
+          ariaLabel={`Filter by Re-Evaluation Requests (${reEvalRequestedCount})`}
+          className={selectedStatus === 'RE_EVALUATION_REQUESTED' ? 'border-purple-500 ring-2 ring-purple-200' : ''}
+        />
+        <KpiCard
+          label="Re-Evaluated (Resolved)"
+          value={reEvaluatedCount}
+          valueClassName="text-emerald-600"
+          isLoading={isLoading}
+        />
       </div>
 
-      {/* Active Re-evaluations Section (Requirement 6) */}
-      {activeReEvalRequests.length > 0 && (
+      {/* Active Re-evaluations Section */}
+      {(activeReEvalRequests.length > 0 || selectedStatus === 'RE_EVALUATION_REQUESTED') && (
         <Card className="p-5 border-purple-200 bg-purple-50/40 shadow-soft space-y-3.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -252,22 +285,38 @@ export const FacilitatorEvaluations = () => {
               </h3>
             </div>
             <span className="text-[11px] text-purple-800 font-semibold">
-              Action Required
+              {activeReEvalRequests.length > 0 ? 'Action Required' : 'All Clear'}
             </span>
           </div>
 
+          {aiRequestError && (
+            <div className="mb-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between">
+              <span>{aiRequestError}</span>
+              <button type="button" onClick={() => setAiRequestError(null)} className="text-red-500 hover:text-red-700 font-bold px-1">×</button>
+            </div>
+          )}
+          {activeReEvalRequests.length === 0 ? (
+            <p className="text-xs text-purple-900/80 py-2">
+              No active re-evaluation requests at this time.
+            </p>
+          ) : (
           <div className="space-y-3">
             {activeReEvalRequests.map((req) => (
               <div 
                 key={req.id}
-                className="p-4 bg-white rounded-2xl border border-purple-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3"
+                className={`p-4 bg-white rounded-2xl border border-purple-200 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3 ${CLICKABLE_CARD_CLASSES}`}
+                {...getInteractiveCardProps({
+                  onActivate: () => navigate(`/facilitator/evaluations/re-evaluation/${req.submissionId || req.id}`),
+                  label: `Open re-evaluation request for ${req.studentName}`,
+                })}
               >
-                <div className="space-y-1 max-w-2xl">
-                  <div className="flex items-center gap-2">
-                    <img 
-                      src={req.studentAvatar} 
-                      alt={req.studentName} 
-                      className="w-6 h-6 rounded-full object-cover border border-brand-border"
+                <div className="space-y-1 max-w-2xl min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StudentAvatar
+                      name={req.studentName}
+                      src={req.studentAvatar}
+                      sizeClass="w-6 h-6"
+                      textClass="text-[10px]"
                     />
                     <strong className="text-xs text-brand-text-primary">
                       {req.studentName}
@@ -278,6 +327,16 @@ export const FacilitatorEvaluations = () => {
                     <Badge variant="warning" size="sm" className="text-[9px] font-bold">
                       Original: {req.score} / {req.maxScore || 20} pts
                     </Badge>
+                    {req.reEvaluation?.aiStatus === 'completed' && req.reEvaluation?.aiAdvisory && (
+                      <Badge variant="info" size="sm" className="text-[9px] font-bold bg-indigo-50 text-indigo-700 border-indigo-200">
+                        AI Advisory: {req.reEvaluation.aiAdvisory.suggestedTotalMarks} / {req.reEvaluation.aiAdvisory.totalMaxMarks || req.maxScore || 20} pts ({req.reEvaluation.aiAdvisory.appealAssessment})
+                      </Badge>
+                    )}
+                    {req.reEvaluation?.aiStatus === 'failed' && (
+                      <Badge variant="danger" size="sm" className="text-[9px] font-bold">
+                        AI Advisory Failed
+                      </Badge>
+                    )}
                   </div>
                   <p className="text-xs text-purple-950 italic pl-8 leading-relaxed">
                     "{req.reEvaluation?.reason}"
@@ -287,150 +346,129 @@ export const FacilitatorEvaluations = () => {
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2 self-end md:self-auto shrink-0">
+                <div className="flex flex-wrap items-center gap-2 self-end md:self-auto shrink-0">
+                  {!isDemo && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={aiRunningId === (req.reEvaluation?.id || req.submissionId || req.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRunAiReevaluation(req);
+                      }}
+                      className="text-xs border-indigo-200 text-indigo-700 hover:bg-indigo-50"
+                      leftIcon={<Sparkles size={13} />}
+                    >
+                      {aiRunningId === (req.reEvaluation?.id || req.submissionId || req.id)
+                        ? 'Running AI...'
+                        : req.reEvaluation?.aiStatus === 'completed'
+                        ? 'Regenerate AI Advisory'
+                        : 'Run AI Re-Evaluation'}
+                    </Button>
+                  )}
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => handleOpenDetail(req)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenDetail(req);
+                    }}
                     className="text-xs"
                   >
                     View Original
                   </Button>
-                  <Link to={`/facilitator/evaluations/re-evaluation/${req.submissionId || req.id}`}>
+                  <Link
+                    to={`/facilitator/evaluations/re-evaluation/${req.submissionId || req.id}`}
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <Button
                       variant="primary"
                       size="sm"
                       className="text-xs font-bold shadow-sm"
                     >
-                      Handle Request
+                      Review Request
                     </Button>
                   </Link>
                 </div>
               </div>
             ))}
           </div>
+          )}
         </Card>
       )}
 
       {/* Filter and Search Toolbar */}
-      <Card className="p-3.5 md:p-4 shadow-soft space-y-3">
-        <div className="flex flex-wrap items-center gap-2.5 w-full">
-          {/* 1. Search Input */}
-          <div className="relative flex-1 min-w-[200px] sm:min-w-[240px] max-w-sm shrink-0">
-            <Search className="w-4 h-4 text-brand-text-secondary absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search student, email..."
-              className="w-full h-9 pl-9 pr-8 rounded-xl border border-brand-border bg-[#FBFBFA] text-xs font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue focus:bg-white transition-all shadow-2xs placeholder:text-brand-text-secondary/70"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-brand-text-secondary hover:text-brand-text-primary p-0.5"
-                aria-label="Clear search"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* 2. Assignment Filter */}
-          <div className="relative shrink-0">
-            <select
-              value={selectedAssignment}
-              onChange={(e) => handleAssignmentFilterChange(e.target.value)}
-              aria-label="Filter by Assignment"
-              className="h-9 pl-3 pr-8 rounded-xl border border-brand-border bg-[#FBFBFA] text-xs font-medium text-brand-text-primary focus:outline-none focus:border-brand-blue focus:bg-white transition-all shadow-2xs appearance-none cursor-pointer max-w-[200px] sm:max-w-[220px] truncate"
-            >
-              <option value="ALL">All Assignments</option>
-              {assignments.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.sprint}: {a.title}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-brand-text-secondary absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
-
-          {/* 3. Status Pills */}
-          <div className="flex items-center h-9 bg-[#F4F4F0] p-1 rounded-xl shrink-0 overflow-x-auto">
-            {[
-              { key: 'ALL', label: 'All' },
-              { key: 'FINALIZED', label: 'Finalized' },
-              { key: 'RE_EVALUATION_REQUESTED', label: 'Re-Eval Active' },
-              { key: 'RE_EVALUATED', label: 'Re-Evaluated' }
-            ].map((tab) => (
-              <button
-                key={tab.key}
-                onClick={() => handleStatusFilterChange(tab.key)}
-                className={`h-7 px-2.5 md:px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center shrink-0 ${
-                  selectedStatus === tab.key
-                    ? 'bg-white text-brand-text-primary shadow-2xs'
-                    : 'text-brand-text-secondary hover:text-brand-text-primary'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {/* 4. Reset Filters button */}
-          {hasActiveFilters && (
-            <button
-              onClick={handleClearFilters}
-              className="h-9 px-2 text-xs font-semibold text-brand-text-secondary hover:text-brand-warning transition-colors flex items-center gap-1 shrink-0"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset</span>
-            </button>
-          )}
-
-          {/* 5. View Mode Toggle */}
-          <div className="flex items-center h-9 bg-[#F4F4F0] p-1 rounded-xl shrink-0 sm:ml-auto">
-            <button
-              onClick={() => setViewMode('TABLE')}
-              className={`h-7 w-8 rounded-lg flex items-center justify-center transition-all ${
-                viewMode === 'TABLE'
-                  ? 'bg-white text-brand-blue shadow-2xs'
-                  : 'text-brand-text-secondary hover:text-brand-text-primary'
-              }`}
-              title="Table View"
-              aria-label="Table View"
-            >
-              <List className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => setViewMode('CARDS')}
-              className={`h-7 w-8 rounded-lg flex items-center justify-center transition-all ${
-                viewMode === 'CARDS'
-                  ? 'bg-white text-brand-blue shadow-2xs'
-                  : 'text-brand-text-secondary hover:text-brand-text-primary'
-              }`}
-              title="Grid Cards View"
-              aria-label="Grid Cards View"
-            >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        {/* Filter Results Info Line */}
-        <div className="flex items-center justify-between text-[11px] text-brand-text-secondary pt-2 border-t border-brand-border/50">
-          <span>
-            Showing <strong className="text-brand-text-primary font-semibold">{filteredEvaluations.length}</strong> of {totalCount} records
-          </span>
-          {selectedAssignment !== 'ALL' && (
-            <span className="text-brand-blue font-medium flex items-center gap-1">
-              <Layers className="w-3 h-3" /> {assignments.find(a => a.id === selectedAssignment)?.title || selectedAssignment}
-            </span>
-          )}
-        </div>
-      </Card>
+      <FilterToolbar
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchPlaceholder="Search student, email..."
+        searchAriaLabel="Search evaluations"
+        selects={[
+          {
+            key: 'assignment',
+            ariaLabel: 'Filter by Assignment',
+            value: selectedAssignment,
+            onChange: handleAssignmentFilterChange,
+            className: 'max-w-[240px]',
+            options: [
+              { value: 'ALL', label: 'All Assignments' },
+              ...assignments.map((a) => ({ value: a.id, label: `${a.sprint}: ${a.title}` })),
+            ],
+          },
+        ]}
+        tabs={[
+          { value: 'ALL', label: 'All', count: totalCount },
+          { value: 'FINALIZED', label: 'Finalized', count: finalizedCount },
+          { value: 'RE_EVALUATION_REQUESTED', label: 'Re-Eval Active', count: reEvalRequestedCount },
+          { value: 'RE_EVALUATED', label: 'Re-Evaluated', count: reEvaluatedCount },
+        ]}
+        activeTab={selectedStatus}
+        onTabChange={handleStatusFilterChange}
+        viewMode={viewMode}
+        onViewModeChange={setViewMode}
+        hasActiveFilters={hasActiveFilters}
+        onResetFilters={handleClearFilters}
+        resultCount={filteredEvaluations.length}
+        totalCount={totalCount}
+        resultLabel="records"
+        activeFilterSummary={
+          selectedAssignment !== 'ALL' ? (
+            <>
+              <Layers className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {assignments.find((a) => a.id === selectedAssignment)?.title || selectedAssignment}
+              </span>
+            </>
+          ) : null
+        }
+      />
 
       {/* Main Evaluations Content */}
-      {filteredEvaluations.length === 0 ? (
+      {isLoading ? (
+        <Card className="p-12 text-center shadow-soft">
+          <div className="flex flex-col items-center justify-center space-y-3">
+            <div className="w-8 h-8 rounded-full border-2 border-brand-blue border-t-transparent animate-spin" />
+            <p className="text-xs font-semibold text-brand-text-secondary">Loading evaluations...</p>
+          </div>
+        </Card>
+      ) : apiError && evaluations.length === 0 ? (
+        <Card className="p-12 text-center shadow-soft">
+          <div className="max-w-sm mx-auto space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <h3 className="text-base font-bold text-brand-text-primary">
+              Unable to load evaluations
+            </h3>
+            <p className="text-xs text-brand-text-secondary leading-relaxed">
+              {apiError}
+            </p>
+            <Button variant="outline" size="sm" icon={RotateCcw} iconPosition="left" onClick={fetchData}>
+              Retry
+            </Button>
+          </div>
+        </Card>
+      ) : filteredEvaluations.length === 0 ? (
         <Card className="p-12 text-center shadow-soft">
           <div className="max-w-sm mx-auto space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-brand-blue-light text-brand-blue flex items-center justify-center mx-auto">
@@ -458,9 +496,9 @@ export const FacilitatorEvaluations = () => {
         </Card>
       ) : viewMode === 'TABLE' ? (
         /* Table View */
-        <Card className="shadow-soft overflow-hidden">
+        <Card className="!p-0 shadow-soft overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+            <table className="w-full min-w-[900px] text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-brand-border bg-[#FCFCFA] text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider">
                   <th className="py-3.5 px-5">Student</th>
@@ -486,10 +524,11 @@ export const FacilitatorEvaluations = () => {
                       {/* Student Profile */}
                       <td className="py-4 px-5">
                         <div className="flex items-center gap-3">
-                          <img 
-                            src={ev.studentAvatar} 
-                            alt={ev.studentName}
-                            className="w-8 h-8 rounded-full object-cover border border-brand-border shrink-0"
+                          <StudentAvatar
+                            name={ev.studentName}
+                            src={ev.studentAvatar}
+                            sizeClass="w-8 h-8"
+                            textClass="text-[11px]"
                           />
                           <div>
                             <h4 
@@ -563,7 +602,7 @@ export const FacilitatorEvaluations = () => {
 
                       {/* Reviewer */}
                       <td className="py-4 px-4 whitespace-nowrap text-brand-text-secondary text-xs">
-                        {ev.reviewer || 'Rohan Mehta'}
+                        {ev.reviewer || 'Facilitator'}
                       </td>
 
                       {/* Actions */}
@@ -618,16 +657,23 @@ export const FacilitatorEvaluations = () => {
             return (
               <Card 
                 key={ev.id}
-                className="p-5 shadow-soft flex flex-col justify-between space-y-4 hover:border-brand-border-strong transition-all"
+                hover
+                className={`p-5 shadow-soft flex flex-col justify-between space-y-4 ${CLICKABLE_CARD_CLASSES}`}
+                {...getInteractiveCardProps({
+                  onActivate: () => handleOpenDetail(ev),
+                  label: `Inspect evaluation for ${ev.studentName}`,
+                  role: 'button',
+                })}
               >
                 <div className="space-y-3">
                   {/* Card Header */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5">
-                      <img 
-                        src={ev.studentAvatar} 
-                        alt={ev.studentName}
-                        className="w-9 h-9 rounded-full object-cover border border-brand-border"
+                      <StudentAvatar
+                        name={ev.studentName}
+                        src={ev.studentAvatar}
+                        sizeClass="w-9 h-9"
+                        textClass="text-xs"
                       />
                       <div>
                         <h4 
@@ -726,6 +772,7 @@ export const FacilitatorEvaluations = () => {
           setViewingEvaluation(null);
         }}
         evaluation={viewingEvaluation}
+        rubrics={rubrics}
       />
     </div>
   );

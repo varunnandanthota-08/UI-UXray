@@ -369,11 +369,13 @@ test('generateAiDraft Controller Unit Integration Suite', async (t) => {
     await generateAiDraft(req, res)
 
     assert.strictEqual(res.statusCode, 200)
-    assert.strictEqual(createdPayload.inspectionMetadata.status, 'failed')
+    assert.strictEqual(createdPayload.inspectionMetadata.status, 'inaccessible')
     assert.strictEqual(createdPayload.evidenceSummary, null)
     assert.strictEqual(createdPayload.criteriaResults[0].automatedStatus, 'INSUFFICIENT_EVIDENCE')
-    assert.match(createdPayload.criteriaResults[0].automatedNotes, /Automated inspection unavailable/i)
-    assert.match(createdPayload.criteriaResults[0].automatedNotes, /No evidence fabricated/i)
+    assert.strictEqual(createdPayload.criteriaResults[0].assessable, false)
+    assert.strictEqual(createdPayload.criteriaResults[0].awardedMarks, null)
+    assert.strictEqual(createdPayload.aiSuggestedMarks, null)
+    assert.match(createdPayload.criteriaResults[0].automatedNotes, /Unable to assess/i)
   })
 
   await t.test('6. Rejects invalid model response with 502 without modifying existing evaluation in database', async () => {
