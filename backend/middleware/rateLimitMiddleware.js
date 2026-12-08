@@ -141,11 +141,21 @@ const alternativeEvidenceUploadLimiter = createRateLimiter({
   message: 'Too many evidence package uploads. Please wait before retrying.',
 })
 
+const batchProgressLimiter = createRateLimiter({
+  name: 'batch-progress',
+  windowMs: parsePositiveInt(process.env.RATE_LIMIT_BATCH_PROGRESS_WINDOW_MS, FIFTEEN_MIN_MS),
+  max: parsePositiveInt(process.env.RATE_LIMIT_BATCH_PROGRESS_MAX, 600),
+  message: 'Batch progress polling rate limit reached. Slowing down requests.',
+})
+
 const generalApiLimiter = createRateLimiter({
   name: 'general-api',
   windowMs: parsePositiveInt(process.env.RATE_LIMIT_GENERAL_WINDOW_MS, FIFTEEN_MIN_MS),
   max: parsePositiveInt(process.env.RATE_LIMIT_GENERAL_MAX, 300),
-  skip: (req) => req.path === '/health' || req.path === '/api/health',
+  skip: (req) =>
+    req.path === '/health' ||
+    req.path === '/api/health' ||
+    (req.method === 'GET' && /^\/batches\/[0-9a-fA-F]{24}\/progress\/?$/.test(req.path)),
   message: 'Too many API requests. Please slow down and try again shortly.',
 })
 
@@ -154,6 +164,7 @@ module.exports = {
   aiReevaluationLimiter,
   alternativeEvidenceUploadLimiter,
   batchItemLimiter,
+  batchProgressLimiter,
   createRateLimiter,
   generalApiLimiter,
   loginLimiter,

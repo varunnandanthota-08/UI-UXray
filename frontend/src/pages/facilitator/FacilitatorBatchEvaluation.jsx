@@ -664,7 +664,7 @@ export const FacilitatorBatchEvaluation = () => {
         }
       };
 
-      pollTimerRef.current = setInterval(pollOnce, 2000);
+      pollTimerRef.current = setInterval(pollOnce, 3000);
     },
     [applyProgressUpdate, isDemo, stopBatchPolling]
   );

@@ -366,4 +366,31 @@ test('Auth and Route Isolation Suite', async (t) => {
     assert.strictEqual(metricsSubmitted.completed, 3)
     assert.strictEqual(metricsSubmitted.notStarted, 3)
   })
+
+  await t.test('13. Frontend authService restricts signup to student role while permitting facilitator and student in login', () => {
+    const fs = require('fs')
+    const path = require('path')
+    const authServiceSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../frontend/src/services/authService.js'),
+      'utf8',
+    )
+    const signupIdx = authServiceSrc.indexOf('signup: async')
+    const loginIdx = authServiceSrc.indexOf('login: async')
+    const getMeIdx = authServiceSrc.indexOf('getMe: async')
+    assert.ok(signupIdx !== -1 && loginIdx > signupIdx && getMeIdx > loginIdx)
+
+    const signupBlock = authServiceSrc.slice(signupIdx, loginIdx)
+    const loginBlock = authServiceSrc.slice(loginIdx, getMeIdx)
+
+    assert.ok(
+      signupBlock.includes("if (cleanRole !== 'student')") &&
+        signupBlock.includes('Public registration is restricted to Student accounts.'),
+      'signup must enforce student-only public registration',
+    )
+    assert.ok(
+      loginBlock.includes("cleanRole !== 'student' && cleanRole !== 'facilitator'") &&
+        !loginBlock.includes('Public registration is restricted to Student accounts.'),
+      'login must allow both student and facilitator roles and never reject facilitator login with registration message',
+    )
+  })
 })
