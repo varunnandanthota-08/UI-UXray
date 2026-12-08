@@ -12,6 +12,20 @@ const {
   normalizeString,
   ok,
 } = require('./controllerUtils')
+const {
+  buildAuthoritativeCriteria,
+  validateAndNormalizeEvaluationCriteria,
+} = require('../services/gradeValidationService')
+const { computeEvidenceRevision } = require('../services/evidenceRevisionService')
+const { withMongoTransaction } = require('../services/transactionHelper')
+const {
+  acquireProcessingLease,
+  releaseProcessingLease,
+  renewProcessingLease,
+  startLeaseHeartbeat,
+  verifyProcessingLease,
+} = require('../services/processingLeaseService')
+const mongoose = require('mongoose')
 const { validateFigmaUrl, isCanvaUrl, CANVA_GUIDANCE_MESSAGE } = require('../services/designUrlValidator')
 const { calculateRubricScore } = require('../services/rubricScorer')
 const figmaInspector = require('../services/figmaInspector')
@@ -116,21 +130,40 @@ async function getSubmissionContext(id) {
   return { submission, assignment }
 }
 
-async function syncSubmissionStatusFromEvaluation(submissionId, evalStatus) {
+async function syncSubmissionStatusFromEvaluation(submissionId, evalStatus, session = null) {
   if (!db.isDatabaseConnected || !db.isDatabaseConnected() || !submissionId) return
+  const opts = session ? { session } : undefined
   if (evalStatus === 'approved') {
-    await Submission.updateOne({ _id: submissionId }, { status: 'evaluated' })
+    await Submission.updateOne({ _id: submissionId }, { $set: { status: 'evaluated' } }, opts)
   } else if (evalStatus === 'ai_review_complete') {
     await Submission.updateOne(
       { _id: submissionId, status: { $in: ['submitted', 'processing', 'ai_review_complete'] } },
-      { status: 'ai_review_complete' },
+      { $set: { status: 'ai_review_complete' } },
+      opts,
     )
   } else if (evalStatus === 'draft' || evalStatus === 'facilitator_review') {
     await Submission.updateOne(
       { _id: submissionId, status: { $in: ['submitted', 'processing', 'ai_review_complete', 'facilitator_review'] } },
-      { status: 'facilitator_review' },
+      { $set: { status: 'facilitator_review' } },
+      opts,
     )
   }
+}
+
+async function resolveAssignmentRubric(assignment, session = null) {
+  let rubricQuery = assignment.rubricId ? Rubric.findById(assignment.rubricId) : null
+  if (rubricQuery && session && typeof rubricQuery.session === 'function') {
+    rubricQuery = rubricQuery.session(session)
+  }
+  let rubric = rubricQuery ? await rubricQuery : null
+  if (!rubric) {
+    let fallbackQuery = Rubric.findOne({ assignmentId: assignment._id })
+    if (fallbackQuery && session && typeof fallbackQuery.session === 'function') {
+      fallbackQuery = fallbackQuery.session(session)
+    }
+    rubric = await fallbackQuery
+  }
+  return rubric
 }
 
 async function createEvaluation(req, res) {
@@ -148,13 +181,79 @@ async function createEvaluation(req, res) {
     const validationError = validateEvaluationPayload(payload, context.assignment.totalMarks)
     if (validationError) return fail(res, 400, validationError)
 
+    const targetStatus = payload.status || 'draft'
+    let snapshotCriteria = null
+
+    if (targetStatus === 'approved') {
+      const evaluation = await withMongoTransaction(async (session) => {
+        const asgQ = Assignment.findById(context.assignment._id)
+        const latestAsg = asgQ && typeof asgQ.session === 'function' ? await asgQ.session(session) : await asgQ
+        if (!latestAsg) {
+          const err = new Error('Assignment not found')
+          err.statusCode = 404
+          throw err
+        }
+        const rubric = await resolveAssignmentRubric(latestAsg, session)
+        const authoritativeCriteria = buildAuthoritativeCriteria(rubric, null)
+        const gradeResult = validateAndNormalizeEvaluationCriteria({
+          submittedCriteria: payload.criteriaResults,
+          authoritativeCriteria,
+          targetStatus: 'approved',
+          clientFinalMarks: payload.finalMarks,
+          clientFacilitatorMarks: payload.facilitatorMarks,
+          assignmentTotalMarks: latestAsg.totalMarks,
+        })
+
+        const docPayload = {
+          ...payload,
+          criteriaResults: gradeResult.criteriaResults,
+          finalMarks: gradeResult.finalMarks,
+          facilitatorMarks: gradeResult.facilitatorMarks,
+          rubricSnapshot: authoritativeCriteria,
+          submissionId: context.submission._id,
+          assignmentId: latestAsg._id,
+          studentId: context.submission.studentId,
+          reviewedBy: req.user.userId,
+          reviewedAt: new Date(),
+        }
+
+        let createdDoc
+        if (Evaluation.create === mongoose.Model.create) {
+          const [c] = await Evaluation.create([docPayload], { session })
+          createdDoc = c
+        } else {
+          createdDoc = await Evaluation.create(docPayload)
+        }
+        await syncSubmissionStatusFromEvaluation(context.submission._id, 'approved', session)
+        return createdDoc
+      })
+      return ok(res, 201, evaluation)
+    }
+
+    if (payload.criteriaResults !== undefined) {
+      const rubric = await resolveAssignmentRubric(context.assignment)
+      const authoritativeCriteria = buildAuthoritativeCriteria(rubric, null)
+      const gradeResult = validateAndNormalizeEvaluationCriteria({
+        submittedCriteria: payload.criteriaResults,
+        authoritativeCriteria,
+        targetStatus,
+        clientFinalMarks: payload.finalMarks,
+        clientFacilitatorMarks: payload.facilitatorMarks,
+        assignmentTotalMarks: context.assignment.totalMarks,
+      })
+      payload.criteriaResults = gradeResult.criteriaResults
+      payload.finalMarks = gradeResult.finalMarks
+      payload.facilitatorMarks = gradeResult.facilitatorMarks
+      snapshotCriteria = authoritativeCriteria
+    }
+
     const evaluation = await Evaluation.create({
       ...payload,
+      ...(snapshotCriteria ? { rubricSnapshot: snapshotCriteria } : {}),
       submissionId: context.submission._id,
       assignmentId: context.assignment._id,
       studentId: context.submission.studentId,
       reviewedBy: req.user.userId,
-      reviewedAt: payload.status === 'approved' ? new Date() : undefined,
     })
 
     await syncSubmissionStatusFromEvaluation(context.submission._id, evaluation.status)
@@ -318,16 +417,155 @@ async function updateEvaluation(req, res) {
     const context = await getEvaluationAccess(req.params.id, req)
     if (context.error) return fail(res, context.error[0], context.error[1])
 
+    if (context.evaluation.status === 'approved') {
+      return fail(res, 409, 'Finalized evaluations cannot be modified directly. Use the re-evaluation workflow instead.')
+    }
+
     const payload = evaluationPayload(req.body || {})
     const validationError = validateEvaluationPayload(payload, context.assignment.totalMarks)
     if (validationError) return fail(res, 400, validationError)
 
-    Object.assign(context.evaluation, payload)
-    context.evaluation.reviewedBy = req.user.userId
-    if (payload.status === 'approved') context.evaluation.reviewedAt = new Date()
-    await context.evaluation.save()
-    await syncSubmissionStatusFromEvaluation(context.submission._id, context.evaluation.status)
-    return ok(res, 200, context.evaluation)
+    const targetStatus = payload.status || context.evaluation.status || 'draft'
+    if (targetStatus === 'approved') {
+      const currentSubRevision = context.submission.evidenceRevision || computeEvidenceRevision(context.submission)
+      const evalRevision = context.evaluation.evaluatedEvidenceRevision
+      const isAiGeneratedDraft = Boolean(
+        context.evaluation.status === 'ai_review_complete' ||
+        context.evaluation.aiSuggestedMarks != null ||
+        context.evaluation.aiFeedback
+      )
+      if (!evalRevision && isAiGeneratedDraft) {
+        return fail(
+          res,
+          409,
+          'Legacy AI draft lacks an evidence revision fingerprint. Regenerate AI draft against current evidence before finalizing.',
+        )
+      }
+      if (
+        context.evaluation.isStale === true ||
+        (evalRevision && currentSubRevision && evalRevision !== currentSubRevision)
+      ) {
+        return fail(
+          res,
+          409,
+          'AI draft is stale because submission evidence changed. Regenerate AI draft against current evidence before finalizing.',
+        )
+      }
+
+      const updated = await withMongoTransaction(async (session) => {
+        const subQ = Submission.findById(context.submission._id)
+        const latestSub = subQ && typeof subQ.session === 'function' ? await subQ.session(session) : await subQ
+        const latestSubRevision = latestSub
+          ? (latestSub.evidenceRevision || computeEvidenceRevision(latestSub))
+          : currentSubRevision
+        if (evalRevision && latestSubRevision !== evalRevision) {
+          const err = new Error('AI draft is stale because submission evidence changed concurrently. Regenerate AI draft before finalizing.')
+          err.statusCode = 409
+          throw err
+        }
+
+        const asgQ = Assignment.findById(context.assignment._id)
+        const latestAsg = asgQ && typeof asgQ.session === 'function' ? await asgQ.session(session) : await asgQ
+        if (!latestAsg) {
+          const err = new Error('Assignment not found')
+          err.statusCode = 404
+          throw err
+        }
+
+        const rubric = await resolveAssignmentRubric(latestAsg, session)
+        const authoritativeCriteria = buildAuthoritativeCriteria(rubric, context.evaluation)
+        const effectiveCriteria = payload.criteriaResults !== undefined
+          ? payload.criteriaResults
+          : context.evaluation.criteriaResults
+        const gradeResult = validateAndNormalizeEvaluationCriteria({
+          submittedCriteria: effectiveCriteria,
+          authoritativeCriteria,
+          targetStatus: 'approved',
+          clientFinalMarks: payload.finalMarks,
+          clientFacilitatorMarks: payload.facilitatorMarks,
+          assignmentTotalMarks: latestAsg.totalMarks,
+        })
+
+        const updateFields = {
+          ...payload,
+          criteriaResults: gradeResult.criteriaResults,
+          finalMarks: gradeResult.finalMarks,
+          facilitatorMarks: gradeResult.facilitatorMarks,
+          rubricSnapshot: authoritativeCriteria,
+          evaluatedEvidenceRevision: latestSubRevision,
+          isStale: false,
+          status: 'approved',
+          reviewedBy: req.user.userId,
+          reviewedAt: new Date(),
+        }
+
+        const evalFilter = {
+          _id: context.evaluation._id,
+          status: { $ne: 'approved' },
+          isStale: { $ne: true },
+        }
+        if (evalRevision) {
+          evalFilter.evaluatedEvidenceRevision = evalRevision
+        }
+
+        const updatedDoc = await Evaluation.findOneAndUpdate(
+          evalFilter,
+          { $set: updateFields },
+          { new: true, runValidators: true, session },
+        )
+        if (!updatedDoc) {
+          const conflictErr = new Error(
+            'Evaluation cannot be finalized because it was modified, marked stale, or already approved concurrently.',
+          )
+          conflictErr.statusCode = 409
+          throw conflictErr
+        }
+
+        await syncSubmissionStatusFromEvaluation(context.submission._id, 'approved', session)
+        return updatedDoc
+      })
+      return ok(res, 200, updated)
+    }
+
+    if (payload.criteriaResults !== undefined) {
+      const rubric = await resolveAssignmentRubric(context.assignment)
+      const authoritativeCriteria = buildAuthoritativeCriteria(rubric, context.evaluation)
+      const gradeResult = validateAndNormalizeEvaluationCriteria({
+        submittedCriteria: payload.criteriaResults,
+        authoritativeCriteria,
+        targetStatus,
+        clientFinalMarks: payload.finalMarks,
+        clientFacilitatorMarks: payload.facilitatorMarks,
+        assignmentTotalMarks: context.assignment.totalMarks,
+      })
+      payload.criteriaResults = gradeResult.criteriaResults
+      payload.finalMarks = gradeResult.finalMarks
+      payload.facilitatorMarks = gradeResult.facilitatorMarks
+    }
+
+    const updateFields = {
+      ...payload,
+      reviewedBy: req.user.userId,
+    }
+
+    let updated = null
+    if (typeof Evaluation.findOneAndUpdate === 'function') {
+      updated = await Evaluation.findOneAndUpdate(
+        { _id: context.evaluation._id, status: { $ne: 'approved' } },
+        { $set: updateFields },
+        { new: true, runValidators: true },
+      )
+      if (!updated) {
+        return fail(res, 409, 'Finalized evaluations cannot be modified directly. Use the re-evaluation workflow instead.')
+      }
+    } else {
+      Object.assign(context.evaluation, updateFields)
+      await context.evaluation.save()
+      updated = context.evaluation
+    }
+
+    await syncSubmissionStatusFromEvaluation(context.submission._id, updated.status)
+    return ok(res, 200, updated)
   } catch (error) {
     return handleControllerError(res, error)
   }
@@ -354,77 +592,141 @@ async function generateAiDraft(req, res) {
     }
     const criteria = rubric?.criteria || []
     const sub = context.submission
+    const targetEvidenceRevision = sub.evidenceRevision || computeEvidenceRevision(sub)
 
-    // 1. Inspect Figma/FigJam design, or use compatible uploaded plugin evidence when REST is unavailable/preferred
-    let inspectionResult = null
-    const designUrl = sub.figmaUrl || sub.figjamUrl || ''
-    const figmaValidation = validateFigmaUrl(designUrl, { optional: true })
-    const hasUploadedPluginEvidence = Boolean(sub.alternativeEvidence && sub.alternativeEvidence.ok)
-    const figmaEvidenceCache = require('../services/figmaEvidenceCache')
-    const cooldownState = await figmaEvidenceCache.getActiveCooldown()
+    const leaseKey = `submission_ai:${String(sub._id)}`
+    const leaseResult = await acquireProcessingLease({
+      leaseKey,
+      resourceType: 'submission_ai',
+      resourceId: String(sub._id),
+      operationType: 'generate_ai_draft',
+    })
+    if (!leaseResult.acquired) {
+      return fail(res, 409, 'AI evaluation is already in progress for this submission. Please wait or retry shortly.')
+    }
+    const { ownerToken } = leaseResult
+    const stopHeartbeat = startLeaseHeartbeat({ leaseKey, ownerToken })
+    let leaseErrorMsg = ''
 
-    if (hasUploadedPluginEvidence && (req.body?.preferUploadedEvidence || cooldownState.active || !process.env.FIGMA_ACCESS_TOKEN)) {
-      inspectionResult = sub.alternativeEvidence
-    } else if (figmaValidation.isValid && figmaValidation.fileKey) {
-      inspectionResult = await figmaInspector.inspectFigmaDesign(designUrl, {
-        includeImages: true,
-        studentId: sub.studentId,
-        submissionId: sub._id,
-        assignmentId: context.assignment._id,
-        submissionSubmittedAt: sub.submittedAt,
-        forceRefresh: Boolean(req.body?.forceRefresh),
-      })
-      if (!inspectionResult?.ok && hasUploadedPluginEvidence) {
+    try {
+      // 1. Inspect Figma/FigJam design, or use compatible uploaded plugin evidence when REST is unavailable/preferred
+      let inspectionResult = null
+      const designUrl = sub.figmaUrl || sub.figjamUrl || ''
+      const figmaValidation = validateFigmaUrl(designUrl, { optional: true })
+      const hasUploadedPluginEvidence = Boolean(sub.alternativeEvidence && sub.alternativeEvidence.ok)
+      const figmaEvidenceCache = require('../services/figmaEvidenceCache')
+      const cooldownState = await figmaEvidenceCache.getActiveCooldown()
+
+      if (hasUploadedPluginEvidence && (req.body?.preferUploadedEvidence || cooldownState.active || !process.env.FIGMA_ACCESS_TOKEN)) {
+        inspectionResult = sub.alternativeEvidence
+      } else if (figmaValidation.isValid && figmaValidation.fileKey) {
+        inspectionResult = await figmaInspector.inspectFigmaDesign(designUrl, {
+          includeImages: true,
+          studentId: sub.studentId,
+          submissionId: sub._id,
+          assignmentId: context.assignment._id,
+          submissionSubmittedAt: sub.submittedAt,
+          forceRefresh: Boolean(req.body?.forceRefresh),
+        })
+        if (!inspectionResult?.ok && hasUploadedPluginEvidence) {
+          inspectionResult = sub.alternativeEvidence
+        }
+      } else if (hasUploadedPluginEvidence) {
         inspectionResult = sub.alternativeEvidence
       }
-    } else if (hasUploadedPluginEvidence) {
-      inspectionResult = sub.alternativeEvidence
-    }
 
-    // 2. Prepare evaluation draft with bounded evidence and rubric criteria
-    const draftData = await prepareEvaluationDraft({
-      criteria,
-      submission: sub,
-      assignmentTotalMarks: context.assignment.totalMarks || 100,
-      assignmentTitle: context.assignment.title || '',
-      assignmentDescription: context.assignment.description || '',
-      assignmentRequirements: context.assignment.requirements || [],
-      inspectionResult,
-    })
+      await renewProcessingLease({ leaseKey, ownerToken })
 
-    if (draftData.error) {
-      return fail(res, draftData.statusCode || 502, draftData.error)
-    }
-
-    // 3. Persist evaluation draft to MongoDB
-    let evaluation = existingEvaluation
-    if (evaluation) {
-      evaluation.criteriaResults = draftData.criteriaResults
-      evaluation.aiFeedback = draftData.aiFeedback
-      evaluation.aiSuggestedMarks = draftData.aiSuggestedMarks
-      evaluation.inspectionMetadata = draftData.inspectionMetadata
-      evaluation.evidenceSummary = draftData.evidenceSummary
-      evaluation.pipelineVersion = draftData.pipelineVersion || 2
-      evaluation.status = 'ai_review_complete'
-      await evaluation.save()
-    } else {
-      evaluation = await Evaluation.create({
-        submissionId: context.submission._id,
-        assignmentId: context.assignment._id,
-        studentId: context.submission.studentId,
-        criteriaResults: draftData.criteriaResults,
-        aiFeedback: draftData.aiFeedback,
-        aiSuggestedMarks: draftData.aiSuggestedMarks,
-        inspectionMetadata: draftData.inspectionMetadata,
-        evidenceSummary: draftData.evidenceSummary,
-        pipelineVersion: draftData.pipelineVersion || 2,
-        status: 'ai_review_complete',
+      // 2. Prepare evaluation draft with bounded evidence and rubric criteria
+      const draftData = await prepareEvaluationDraft({
+        criteria,
+        submission: sub,
+        assignmentTotalMarks: context.assignment.totalMarks || 100,
+        assignmentTitle: context.assignment.title || '',
+        assignmentDescription: context.assignment.description || '',
+        assignmentRequirements: context.assignment.requirements || [],
+        inspectionResult,
       })
+
+      if (draftData.error) {
+        leaseErrorMsg = draftData.error
+        return fail(res, draftData.statusCode || 502, draftData.error)
+      }
+
+      // 3. Atomic persistence boundary inside transaction: verify lease ownership + evidence revision & persist AI draft
+      const evaluation = await withMongoTransaction(async (session) => {
+        const leaseValid = await verifyProcessingLease({ leaseKey, ownerToken, session })
+        if (!leaseValid) {
+          const err = new Error('Processing lease expired or was reclaimed by another worker; stale AI draft discarded.')
+          err.statusCode = 409
+          throw err
+        }
+
+        const latestSubQ = Submission.findById(sub._id)
+        const latestSub = latestSubQ && typeof latestSubQ.session === 'function' ? await latestSubQ.session(session) : await latestSubQ
+        const latestSubRevision = latestSub ? (latestSub.evidenceRevision || computeEvidenceRevision(latestSub)) : targetEvidenceRevision
+        if (latestSubRevision !== targetEvidenceRevision) {
+          const err = new Error('Submission evidence changed while AI evaluation was running. Please regenerate AI draft.')
+          err.statusCode = 409
+          throw err
+        }
+
+        const aiDraftFields = {
+          criteriaResults: draftData.criteriaResults,
+          aiFeedback: draftData.aiFeedback,
+          aiSuggestedMarks: draftData.aiSuggestedMarks,
+          inspectionMetadata: draftData.inspectionMetadata,
+          evidenceSummary: draftData.evidenceSummary,
+          pipelineVersion: draftData.pipelineVersion || 2,
+          evaluatedEvidenceRevision: targetEvidenceRevision,
+          isStale: false,
+          status: 'ai_review_complete',
+        }
+
+        let savedEval = existingEvaluation
+        if (savedEval) {
+          if (typeof Evaluation.findOneAndUpdate === 'function') {
+            savedEval = await Evaluation.findOneAndUpdate(
+              { _id: savedEval._id, status: { $ne: 'approved' } },
+              { $set: aiDraftFields },
+              { new: true, session },
+            )
+            if (!savedEval) {
+              const err = new Error('Submission evaluation is already finalized and cannot be overwritten by AI')
+              err.statusCode = 409
+              throw err
+            }
+          } else {
+            Object.assign(savedEval, aiDraftFields)
+            await savedEval.save({ session })
+          }
+        } else {
+          const created = await Evaluation.create(
+            [
+              {
+                submissionId: context.submission._id,
+                assignmentId: context.assignment._id,
+                studentId: context.submission.studentId,
+                ...aiDraftFields,
+              },
+            ],
+            { session },
+          )
+          savedEval = Array.isArray(created) ? created[0] : created
+        }
+
+        await syncSubmissionStatusFromEvaluation(context.submission._id, 'ai_review_complete', session)
+        return savedEval
+      })
+
+      return ok(res, 200, evaluation)
+    } catch (innerErr) {
+      leaseErrorMsg = innerErr?.message || 'AI draft generation failed'
+      throw innerErr
+    } finally {
+      stopHeartbeat()
+      await releaseProcessingLease({ leaseKey, ownerToken, lastError: leaseErrorMsg }).catch(() => {})
     }
-
-    await syncSubmissionStatusFromEvaluation(context.submission._id, 'ai_review_complete')
-
-    return ok(res, 200, evaluation)
   } catch (error) {
     return handleControllerError(res, error)
   }

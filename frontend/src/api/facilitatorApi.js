@@ -1720,6 +1720,61 @@ export const facilitatorApi = {
     }
   },
 
+  startBatch: async (batchId, options = {}) => {
+    if (isDemoSession()) return null;
+    if (!isValidMongoId(batchId)) throw new Error('Invalid batch ID');
+    const res = await apiClient.post(
+      `/batches/${batchId}/start`,
+      {
+        includeFailed: Boolean(options?.includeFailed),
+        preferUploadedEvidence: Boolean(options?.preferUploadedEvidence),
+        forceRefresh: Boolean(options?.forceRefresh),
+      },
+      { role: 'facilitator' }
+    );
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
+  },
+
+  getBatchProgress: async (batchId) => {
+    if (isDemoSession()) return null;
+    if (!isValidMongoId(batchId)) throw new Error('Invalid batch ID');
+    const res = await apiClient.get(`/batches/${batchId}/progress`, { role: 'facilitator' });
+    return unwrapBackendData(res);
+  },
+
+  pauseBatch: async (batchId) => {
+    if (isDemoSession()) return null;
+    if (!isValidMongoId(batchId)) throw new Error('Invalid batch ID');
+    const res = await apiClient.post(`/batches/${batchId}/pause`, {}, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
+  },
+
+  resumeBatch: async (batchId) => {
+    if (isDemoSession()) return null;
+    if (!isValidMongoId(batchId)) throw new Error('Invalid batch ID');
+    const res = await apiClient.post(`/batches/${batchId}/resume`, {}, { role: 'facilitator' });
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
+  },
+
+  retryBatch: async (batchId, options = {}) => {
+    if (isDemoSession()) return null;
+    if (!isValidMongoId(batchId)) throw new Error('Invalid batch ID');
+    const res = await apiClient.post(
+      `/batches/${batchId}/retry`,
+      {
+        submissionIds: Array.isArray(options?.submissionIds) ? options.submissionIds : undefined,
+        preferUploadedEvidence: Boolean(options?.preferUploadedEvidence),
+        forceRefresh: Boolean(options?.forceRefresh),
+      },
+      { role: 'facilitator' }
+    );
+    notifyFacilitatorDataChanged();
+    return unwrapBackendData(res);
+  },
+
   // =========================================================================
   // 7. SETTINGS & PREFERENCES (User-scoped real profile/prefs; mock only in demo mode)
   // =========================================================================

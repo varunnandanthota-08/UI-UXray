@@ -22,6 +22,7 @@ export const FacilitatorNavbar = () => {
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifError, setNotifError] = useState(null);
   const profileRef = useRef(null);
+  const profileButtonRef = useRef(null);
   const navigate = useNavigate();
 
   const readStorageKey = `barabari_facilitator_read_notifications_${facilitator?.id || 'default'}`;
@@ -65,7 +66,10 @@ export const FacilitatorNavbar = () => {
       }
     };
     const handleEsc = (e) => {
-      if (e.key === 'Escape') setDropdownOpen(false);
+      if (e.key === 'Escape') {
+        setDropdownOpen(false);
+        profileButtonRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEsc, true);
@@ -187,14 +191,15 @@ export const FacilitatorNavbar = () => {
     }
   };
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login?role=facilitator');
+  const handleLogout = async () => {
+    const res = await logout();
+    const warn = res && res.serverRevoked === false ? '&logoutWarning=revocation_failed' : '';
+    navigate(`/login?role=facilitator${warn}`);
   };
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-brand-border h-16 shrink-0">
-      <div className="w-full max-w-7xl mx-auto px-4 md:px-8 h-full flex items-center justify-between">
+      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-5 md:px-6 h-full flex items-center justify-between">
         {/* Left: Barabari Branding & Facilitator Badge */}
         <div className="flex items-center gap-4 md:gap-6">
           <Link to="/facilitator/dashboard" className="flex items-center gap-2.5 group">
@@ -276,6 +281,7 @@ export const FacilitatorNavbar = () => {
               }}
             >
               <button
+                ref={profileButtonRef}
                 type="button"
                 onClick={() => {
                   setNotifOpen(false);
@@ -283,6 +289,7 @@ export const FacilitatorNavbar = () => {
                 }}
                 className="h-10 flex items-center gap-2.5 pl-2.5 pr-1.5 rounded-full hover:bg-[#F7F7F4] border border-transparent hover:border-brand-border transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue shrink-0"
                 aria-expanded={dropdownOpen}
+                aria-haspopup="menu"
               >
                 <div className="text-right hidden sm:flex flex-col justify-center">
                   <p className="text-xs font-bold text-brand-text-primary leading-tight">

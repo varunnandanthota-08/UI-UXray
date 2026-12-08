@@ -2,6 +2,9 @@ const test = require('node:test')
 const assert = require('node:assert')
 const jwt = require('jsonwebtoken')
 const express = require('express')
+const db = require('../config/db')
+const User = require('../models/User')
+const RevokedToken = require('../models/RevokedToken')
 const authMiddleware = require('../middleware/authMiddleware')
 const roleMiddleware = require('../middleware/roleMiddleware')
 const evaluationRoutes = require('../routes/evaluationRoutes')
@@ -112,23 +115,44 @@ test('Auth and Route Isolation Suite', async (t) => {
     assert.strictEqual(nextCalled, false)
   })
 
-  await t.test('5. authMiddleware verifies valid JWT and attaches decoded user to request', () => {
+  await t.test('5. authMiddleware verifies valid JWT and attaches decoded user to request', async () => {
     const validToken = jwt.sign(
       { userId: 'stu-999', role: 'student' },
       TEST_SECRET,
       { expiresIn: '1h' }
     )
 
-    const req = { headers: { authorization: `Bearer ${validToken}` } }
-    const res = {}
-    let nextCalled = false
-    const next = () => { nextCalled = true }
+    const origIsDb = db.isDatabaseConnected
+    const origFindById = User.findById
+    const origExists = RevokedToken.exists
+    db.isDatabaseConnected = () => true
+    User.findById = () => ({
+      select: async () => ({
+        _id: 'stu-999',
+        role: 'student',
+        isActive: true,
+        tokenVersion: 0,
+        enrolledCourseIds: ['course-uiux-101'],
+      }),
+    })
+    RevokedToken.exists = async () => false
 
-    authMiddleware(req, res, next)
+    try {
+      const req = { headers: { authorization: `Bearer ${validToken}` } }
+      const res = {}
+      let nextCalled = false
+      const next = () => { nextCalled = true }
 
-    assert.strictEqual(nextCalled, true)
-    assert.strictEqual(req.user.userId, 'stu-999')
-    assert.strictEqual(req.user.role, 'student')
+      await authMiddleware(req, res, next)
+
+      assert.strictEqual(nextCalled, true)
+      assert.strictEqual(req.user.userId, 'stu-999')
+      assert.strictEqual(req.user.role, 'student')
+    } finally {
+      db.isDatabaseConnected = origIsDb
+      User.findById = origFindById
+      RevokedToken.exists = origExists
+    }
   })
 
   await t.test('6. roleMiddleware enforces role isolation between student and facilitator', () => {

@@ -117,6 +117,9 @@ function buildAiInsightsFromEvaluation(sub, ev, item, selectedRubric) {
     }
 
     const flags = [...missingReqs];
+    if (ev?.isStale) {
+      flags.unshift('Stale AI draft — regenerate required');
+    }
     if (isLegacyDraft) {
       flags.unshift('Legacy AI draft — regenerate recommended');
     }
@@ -249,11 +252,23 @@ export const FacilitatorBatchEvaluation = () => {
   const [selectedSubmissionForReview, setSelectedSubmissionForReview] = useState(null);
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
 
-  // Processing control refs (no artificial timers for real mode; pause/cancel flags)
+  // Processing control refs & server-side progress polling refs
   const pauseRef = useRef(false);
   const cancelRef = useRef(false);
   const isProcessingLoopRef = useRef(false);
   const demoTimerRef = useRef(null);
+  const pollTimerRef = useRef(null);
+  const isPollInFlightRef = useRef(false);
+  const pollingBatchIdRef = useRef(null);
+
+  const stopBatchPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    pollingBatchIdRef.current = null;
+    isPollInFlightRef.current = false;
+  }, []);
 
   const hydrateUiFromBatch = useCallback((batch) => {
     if (!batch) {
@@ -307,8 +322,14 @@ export const FacilitatorBatchEvaluation = () => {
     setActiveBatchId(batch.id);
     setBatchItems(items);
     setProcessingProgress(pct);
-    setBatchState(batch.status || (items.every((i) => i.derivedStatus === 'FINALIZED') ? 'COMPLETED' : 'REVIEW_REQUIRED'));
-  }, []);
+    const nextState = batch.status || (items.every((i) => i.derivedStatus === 'FINALIZED') ? 'COMPLETED' : 'REVIEW_REQUIRED');
+    setBatchState(nextState);
+    if (!isDemo && String(nextState).toUpperCase() !== 'PROCESSING') {
+      if (pollingBatchIdRef.current === batch.id) {
+        stopBatchPolling();
+      }
+    }
+  }, [isDemo, stopBatchPolling]);
 
   // Load assignments, rubrics, deduplicated submissions, and persisted batches
   const loadData = useCallback(async ({
@@ -382,6 +403,7 @@ export const FacilitatorBatchEvaluation = () => {
     return () => {
       requestIdRef.current += 1;
       cancelRef.current = true;
+      stopBatchPolling();
       if (demoTimerRef.current) clearInterval(demoTimerRef.current);
     };
     // Run on mount only; assignment switching updates persisted batch via dedicated handler
@@ -530,94 +552,159 @@ export const FacilitatorBatchEvaluation = () => {
     setSelectedSubmissionIds([]);
   };
 
-  // Sequential Gemini pipeline executor for real-backend batches
+  const applyProgressUpdate = useCallback(
+    async (progress) => {
+      if (!progress || !progress.id) return;
+      const bySubId = new Map((progress.items || []).map((it) => [String(it.submissionId), it]));
+
+      setBatchItems((prev) =>
+        prev.map((row) => {
+          const compact = bySubId.get(String(row.submissionId));
+          if (!compact) return row;
+
+          let derivedStatus = row.derivedStatus;
+          if (
+            compact.evaluationStatus === 'approved' ||
+            compact.aiStatus === 'skipped_finalized' ||
+            row.derivedStatus === 'FINALIZED'
+          ) {
+            derivedStatus = 'FINALIZED';
+          } else if (compact.aiStatus === 'failed') {
+            derivedStatus = 'FAILED';
+          } else if (
+            compact.aiStatus === 'processing' ||
+            compact.jobState === 'queued' ||
+            compact.jobState === 'processing' ||
+            compact.jobState === 'deferred'
+          ) {
+            derivedStatus = 'PROCESSING';
+          } else if (compact.aiStatus === 'review_required' || row.evaluation) {
+            derivedStatus = 'REVIEW_REQUIRED';
+          } else {
+            derivedStatus = 'PENDING';
+          }
+
+          return {
+            ...row,
+            aiStatus: compact.aiStatus || row.aiStatus,
+            jobState: compact.jobState || row.jobState,
+            errorCategory: compact.errorCategory || '',
+            errorMessage: compact.errorMessage || '',
+            processedAt: compact.processedAt || row.processedAt,
+            retryEligible: Boolean(compact.retryEligible),
+            nextEligibleAt: compact.nextEligibleAt || null,
+            status: derivedStatus,
+            derivedStatus,
+          };
+        })
+      );
+
+      const total = Number(progress.totalCount || 0);
+      const doneCount =
+        Number(progress.completedCount || 0) +
+        Number(progress.failedCount || 0) +
+        Number(progress.skippedCount || 0);
+      if (total > 0) {
+        setProcessingProgress(Math.round((doneCount / total) * 100));
+      }
+
+      const mappedStatus = String(progress.status || '').toUpperCase() || 'REVIEW_REQUIRED';
+      setBatchState(mappedStatus);
+
+      if (progress.cooldownActive && progress.cooldownMessage) {
+        setApiError((prev) => prev || progress.cooldownMessage);
+      }
+
+      if (progress.isTerminal) {
+        stopBatchPolling();
+        setCurrentProcessingIndex(-1);
+        try {
+          const fullBatch = await batchApi.getBatch(progress.id);
+          if (fullBatch && !cancelRef.current) {
+            hydrateUiFromBatch(fullBatch);
+            setBatchHistory((prev) => {
+              const exists = prev.some((b) => b.id === fullBatch.id);
+              return exists ? prev.map((b) => (b.id === fullBatch.id ? fullBatch : b)) : [fullBatch, ...prev];
+            });
+          }
+        } catch {
+          // ignore terminal refresh transient error
+        }
+        submissionApi.getSubmissions().then((subs) => {
+          if (Array.isArray(subs)) setAllSubmissions(deduplicateClientSubmissions(subs));
+        }).catch(() => {});
+      }
+    },
+    [hydrateUiFromBatch, stopBatchPolling]
+  );
+
+  const startBatchPolling = useCallback(
+    (batchId) => {
+      if (isDemo || !batchId) return;
+      if (pollingBatchIdRef.current === batchId && pollTimerRef.current) return;
+
+      stopBatchPolling();
+      cancelRef.current = false;
+      pollingBatchIdRef.current = batchId;
+
+      const pollOnce = async () => {
+        if (cancelRef.current || pollingBatchIdRef.current !== batchId || isPollInFlightRef.current) {
+          return;
+        }
+        isPollInFlightRef.current = true;
+        try {
+          const progress = await batchApi.getBatchProgress(batchId);
+          if (!cancelRef.current && pollingBatchIdRef.current === batchId && progress) {
+            await applyProgressUpdate(progress);
+          }
+        } catch {
+          // keep polling softly on transient network errors
+        } finally {
+          isPollInFlightRef.current = false;
+        }
+      };
+
+      pollTimerRef.current = setInterval(pollOnce, 2000);
+    },
+    [applyProgressUpdate, isDemo, stopBatchPolling]
+  );
+
+  // Resume progress polling automatically if a processing batch is active/restored
+  useEffect(() => {
+    if (!isDemo && activeBatchId && batchState === 'PROCESSING') {
+      startBatchPolling(activeBatchId);
+    } else if (batchState !== 'PROCESSING') {
+      stopBatchPolling();
+    }
+  }, [activeBatchId, batchState, isDemo, startBatchPolling, stopBatchPolling]);
+
+  // Persistent server-side batch executor (no client loop or browser sleep)
   const runRealBatchQueue = useCallback(
     async (initialBatch, { includeFailed = false } = {}) => {
       if (!initialBatch || isProcessingLoopRef.current) return;
       isProcessingLoopRef.current = true;
       pauseRef.current = false;
       cancelRef.current = false;
-
-      let latestBatch = initialBatch;
-      const targets = (initialBatch.items || []).filter((it) => {
-        if (it.derivedStatus === 'FINALIZED') return false;
-        if (it.derivedStatus === 'PENDING') return true;
-        if (includeFailed && it.derivedStatus === 'FAILED') return true;
-        return false;
-      });
-
       setBatchState('PROCESSING');
 
       try {
-        for (let idx = 0; idx < targets.length; idx += 1) {
-          if (pauseRef.current || cancelRef.current) break
-          if (idx > 0) {
-            await new Promise((r) => setTimeout(r, 1200))
-            if (pauseRef.current || cancelRef.current) break
+        const progress = await batchApi.startBatch(initialBatch.id, { includeFailed });
+        if (progress) {
+          await applyProgressUpdate(progress);
+          if (!progress.isTerminal) {
+            startBatchPolling(initialBatch.id);
           }
-
-          const item = targets[idx];
-          setCurrentProcessingIndex(idx);
-
-          // Visually mark current item as PROCESSING while request runs
-          setBatchItems((prev) =>
-            prev.map((row) =>
-              row.submissionId === item.submissionId
-                ? { ...row, status: 'PROCESSING', derivedStatus: 'PROCESSING', errorMessage: '' }
-                : row
-            )
-          );
-
-          try {
-            const updatedBatch = await batchApi.processBatchItem(initialBatch.id, item.submissionId, {
-              reevaluationRequestId: item.reevaluationRequestId || undefined,
-            });
-            if (updatedBatch) {
-              latestBatch = updatedBatch;
-              hydrateUiFromBatch(updatedBatch);
-              setBatchHistory((prev) => {
-                const exists = prev.some((b) => b.id === updatedBatch.id);
-                return exists ? prev.map((b) => (b.id === updatedBatch.id ? updatedBatch : b)) : [updatedBatch, ...prev];
-              });
-            }
-          } catch (err) {
-            if (err.batch) {
-              latestBatch = err.batch;
-              hydrateUiFromBatch(err.batch);
-              setBatchHistory((prev) =>
-                prev.map((b) => (b.id === err.batch.id ? err.batch : b))
-              );
-            } else {
-              setBatchItems((prev) =>
-                prev.map((row) =>
-                  row.submissionId === item.submissionId
-                    ? {
-                        ...row,
-                        status: 'FAILED',
-                        derivedStatus: 'FAILED',
-                        errorMessage: err.message || 'AI evaluation failed'
-                      }
-                    : row
-                )
-              );
-            }
-          }
+        } else {
+          startBatchPolling(initialBatch.id);
         }
+      } catch (err) {
+        setApiError(err.userFriendlyMessage || err.message || 'Unable to start server batch processing');
+        setBatchState('REVIEW_REQUIRED');
       } finally {
         isProcessingLoopRef.current = false;
-        if (!pauseRef.current && !cancelRef.current) {
-          const allDone = (latestBatch?.items || []).every((i) => i.derivedStatus === 'FINALIZED');
-          setBatchState(allDone ? 'COMPLETED' : 'REVIEW_REQUIRED');
-          setProcessingProgress(100);
-          setCurrentProcessingIndex(-1);
-          // Refresh submissions so AI draft metadata syncs across tabs
-          submissionApi.getSubmissions().then((subs) => {
-            if (Array.isArray(subs)) setAllSubmissions(deduplicateClientSubmissions(subs));
-          }).catch(() => {});
-        }
       }
     },
-    [hydrateUiFromBatch]
+    [applyProgressUpdate, startBatchPolling]
   );
 
   // Start Re-Evaluation Batch Processing
@@ -847,12 +934,13 @@ export const FacilitatorBatchEvaluation = () => {
 
   const handlePauseBatch = async () => {
     pauseRef.current = true;
+    stopBatchPolling();
     if (demoTimerRef.current) clearInterval(demoTimerRef.current);
     setBatchState('PAUSED');
     if (!isDemo && activeBatchId) {
       try {
-        const updated = await batchApi.updateBatch(activeBatchId, { status: 'paused' });
-        if (updated) setBatchHistory((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        const progress = await batchApi.pauseBatch(activeBatchId);
+        if (progress) await applyProgressUpdate(progress);
       } catch {
         // local pause already applied
       }
@@ -866,11 +954,16 @@ export const FacilitatorBatchEvaluation = () => {
     }
     if (!activeBatchId) return;
     pauseRef.current = false;
+    cancelRef.current = false;
     try {
-      const refreshed = await batchApi.updateBatch(activeBatchId, { status: 'processing' });
-      if (refreshed) {
-        hydrateUiFromBatch(refreshed);
-        await runRealBatchQueue(refreshed, { includeFailed: true });
+      const progress = await batchApi.resumeBatch(activeBatchId);
+      if (progress) {
+        await applyProgressUpdate(progress);
+        if (!progress.isTerminal) {
+          startBatchPolling(activeBatchId);
+        }
+      } else {
+        startBatchPolling(activeBatchId);
       }
     } catch (err) {
       setApiError(err.userFriendlyMessage || err.message || 'Failed to resume batch');
@@ -879,6 +972,7 @@ export const FacilitatorBatchEvaluation = () => {
 
   const handleCancelBatch = async () => {
     cancelRef.current = true;
+    stopBatchPolling();
     if (demoTimerRef.current) clearInterval(demoTimerRef.current);
     setBatchState('CANCELLED');
     if (!isDemo && activeBatchId) {
@@ -893,9 +987,30 @@ export const FacilitatorBatchEvaluation = () => {
 
   const handleResetBatch = () => {
     cancelRef.current = true;
+    stopBatchPolling();
     if (demoTimerRef.current) clearInterval(demoTimerRef.current);
     setIsConfiguringNewBatch(true);
     hydrateUiFromBatch(null);
+  };
+
+  const handleRetryFailedBatch = async () => {
+    if (isDemo || !activeBatchId) return;
+    pauseRef.current = false;
+    cancelRef.current = false;
+    setApiError(null);
+    try {
+      const progress = await batchApi.retryBatch(activeBatchId);
+      if (progress) {
+        await applyProgressUpdate(progress);
+        if (!progress.isTerminal) {
+          startBatchPolling(activeBatchId);
+        }
+      } else {
+        startBatchPolling(activeBatchId);
+      }
+    } catch (err) {
+      setApiError(err.userFriendlyMessage || err.message || 'Failed to queue batch retries');
+    }
   };
 
   const handleSelectHistoryBatch = async (batch) => {
@@ -1560,6 +1675,12 @@ export const FacilitatorBatchEvaluation = () => {
                   className="text-red-600 hover:text-red-800"
                 >
                   Cancel Batch
+                </Button>
+              )}
+
+              {!isDemo && batchState !== 'PROCESSING' && batchItems.some((i) => i.derivedStatus === 'FAILED') && (
+                <Button variant="primary" size="sm" icon={RotateCcw} iconPosition="left" onClick={handleRetryFailedBatch}>
+                  Retry Failed
                 </Button>
               )}
 

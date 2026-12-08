@@ -151,7 +151,7 @@ export const ReEvaluation = () => {
       </div>
 
       {/* Header Card */}
-      <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-card space-y-4">
+      <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-card space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-brand-border">
           <div>
             <span className="text-[11px] font-bold text-brand-blue uppercase tracking-wider bg-brand-blue-light px-2.5 py-1 rounded-full">

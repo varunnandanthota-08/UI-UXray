@@ -8,6 +8,8 @@ const jwt = require('jsonwebtoken')
 const db = require('../config/db')
 const Assignment = require('../models/Assignment')
 const Rubric = require('../models/Rubric')
+const User = require('../models/User')
+const RevokedToken = require('../models/RevokedToken')
 const assignmentRoutes = require('../routes/assignmentRoutes')
 const rubricRoutes = require('../routes/rubricRoutes')
 
@@ -20,6 +22,8 @@ function makeToken(role = 'facilitator', userId = '60b8d295f1d5a80015bc0088') {
 
 test('Reusable Rubric Workflow, Assignment Association & Frontend Contract Suite', async (t) => {
   const origIsDatabaseConnected = db.isDatabaseConnected
+  const origUserFindById = User.findById
+  const origRevokedExists = RevokedToken.exists
   const origRubricCreate = Rubric.create
   const origRubricFind = Rubric.find
   const origRubricFindById = Rubric.findById
@@ -40,8 +44,21 @@ test('Reusable Rubric Workflow, Assignment Association & Frontend Contract Suite
   const facilitatorToken = makeToken('facilitator', facilitatorId)
   const studentToken = makeToken('student', '60b8d295f1d5a80015bc0077')
 
+  User.findById = (id) => ({
+    select: async () => ({
+      _id: String(id),
+      role: String(id) === '60b8d295f1d5a80015bc0077' ? 'student' : 'facilitator',
+      isActive: true,
+      tokenVersion: 0,
+      enrolledCourseIds: ['course-uiux-101'],
+    }),
+  })
+  RevokedToken.exists = async () => false
+
   t.after(() => {
     db.isDatabaseConnected = origIsDatabaseConnected
+    User.findById = origUserFindById
+    RevokedToken.exists = origRevokedExists
     Rubric.create = origRubricCreate
     Rubric.find = origRubricFind
     Rubric.findById = origRubricFindById

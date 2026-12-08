@@ -1,0 +1,29 @@
+{
+  "baselineId": "phase3b-baseline-v1",
+  "phase": "Phase 3B",
+  "description": "Reproducible Phase 3B baseline configuration snapshot prior to evaluation prompt or scoring changes.",
+  "policies": {
+    "geminiEvaluatorModified": false,
+    "relevanceScoringModified": false,
+    "rubricScoringFormulasModified": false,
+    "liveExternalCallsInOfflineBenchmark": false
+  },
+  "prePhase3bExtractionLimits": {
+    "restMaxRenderCandidates": 3,
+    "restMaxRenderedImages": 2,
+    "restMaxImageBytes": 1200000,
+    "restMaxPrototypeSamples": 20,
+    "pluginMaxDepth": 4,
+    "pluginMaxNodes": 220,
+    "pluginMaxExportScreens": 4
+  },
+  "phase3bExtractionLimits": {
+    "restMaxRenderCandidates": 4,
+    "restMaxRenderedImages": 4,
+    "restMaxImageBytes": 2400000,
+    "restMaxPrototypeSamples": 25,
+    "pluginMaxDepth": 4,
+    "pluginMaxNodes": 220,
+    "pluginMaxExportScreens": 4
+  }
+}

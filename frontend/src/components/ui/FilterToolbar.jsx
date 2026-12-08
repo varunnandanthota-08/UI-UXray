@@ -43,7 +43,7 @@ export const FilterToolbar = ({
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={searchPlaceholder}
               aria-label={searchAriaLabel}
-              className={`w-full h-10 sm:h-9 pl-8 pr-8 rounded-xl border text-xs font-medium text-brand-text-primary placeholder:text-brand-text-secondary/60 focus:outline-none focus:border-brand-blue transition-colors ${
+              className={`w-full h-11 sm:h-9 pl-8 pr-8 rounded-xl border text-xs font-medium text-brand-text-primary placeholder:text-brand-text-secondary/60 focus:outline-none focus:border-brand-blue transition-colors ${
                 searchQuery
                   ? 'border-brand-blue/50 bg-blue-50/20'
                   : 'border-brand-border bg-[#FBFBFA]'
@@ -71,7 +71,7 @@ export const FilterToolbar = ({
                 value={sel.value}
                 onChange={(e) => sel.onChange(e.target.value)}
                 aria-label={sel.ariaLabel}
-                className={`h-10 sm:h-9 px-3 rounded-xl border text-xs font-semibold max-w-full min-w-0 truncate focus:outline-none focus:border-brand-blue transition-colors ${
+                className={`h-11 sm:h-9 px-3 rounded-xl border text-xs font-semibold max-w-full min-w-0 truncate focus:outline-none focus:border-brand-blue transition-colors ${
                   isFiltered
                     ? 'border-brand-blue/60 bg-brand-blue-light/40 text-brand-blue'
                     : 'border-brand-border bg-[#FBFBFA] text-brand-text-primary'
@@ -95,7 +95,7 @@ export const FilterToolbar = ({
                   key={tab.value}
                   type="button"
                   onClick={() => onTabChange?.(tab.value)}
-                  className={`h-8 sm:h-7 px-3 sm:px-2.5 rounded-lg text-[11px] font-semibold transition-all inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  className={`min-h-[44px] sm:min-h-0 h-11 sm:h-7 px-3 sm:px-2.5 rounded-lg text-[11px] font-semibold transition-all inline-flex items-center gap-1.5 whitespace-nowrap ${
                     isActive
                       ? 'bg-white text-brand-blue shadow-2xs'
                       : 'text-brand-text-secondary hover:text-brand-text-primary'
@@ -125,7 +125,7 @@ export const FilterToolbar = ({
           <button
             type="button"
             onClick={onResetFilters}
-            className="h-10 sm:h-9 px-3 sm:px-2.5 rounded-xl border border-brand-border bg-white text-xs font-semibold text-brand-text-secondary hover:text-brand-warning hover:border-amber-300 transition-colors inline-flex items-center gap-1.5 shrink-0"
+            className="h-11 sm:h-9 px-3 sm:px-2.5 rounded-xl border border-brand-border bg-white text-xs font-semibold text-brand-text-secondary hover:text-brand-warning hover:border-amber-300 transition-colors inline-flex items-center gap-1.5 shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Reset Filters</span>
@@ -133,7 +133,7 @@ export const FilterToolbar = ({
         )}
 
         {typeof onViewModeChange === 'function' && (
-          <div className="flex items-center h-10 sm:h-9 bg-[#F4F4F0] p-1 rounded-xl shrink-0 sm:ml-auto">
+          <div className="flex items-center min-h-[44px] sm:min-h-0 sm:h-9 bg-[#F4F4F0] p-1 rounded-xl shrink-0 sm:ml-auto">
             {viewOptions.map((opt) => {
               const Icon = opt.icon;
               const isActive = viewMode === opt.value;
@@ -144,7 +144,7 @@ export const FilterToolbar = ({
                   onClick={() => onViewModeChange(opt.value)}
                   title={opt.label}
                   aria-label={opt.label}
-                  className={`h-8 sm:h-7 w-9 sm:w-8 rounded-lg flex items-center justify-center transition-all ${
+                  className={`min-h-[44px] min-w-[44px] sm:min-h-0 sm:min-w-0 h-11 sm:h-7 w-11 sm:w-8 rounded-lg flex items-center justify-center transition-all ${
                     isActive
                       ? 'bg-white text-brand-blue shadow-2xs'
                       : 'text-brand-text-secondary hover:text-brand-text-primary'

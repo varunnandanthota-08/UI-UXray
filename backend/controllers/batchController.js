@@ -1,24 +1,43 @@
+const mongoose = require('mongoose')
 const Assignment = require('../models/Assignment')
 const BatchEvaluation = require('../models/BatchEvaluation')
+const BatchJob = require('../models/BatchJob')
 const Evaluation = require('../models/Evaluation')
 const ReevaluationRequest = require('../models/ReevaluationRequest')
 const Rubric = require('../models/Rubric')
 const Submission = require('../models/Submission')
+const User = require('../models/User')
+const { executeBatchItem } = require('../services/batchItemProcessor')
+const { nudgeDefaultBatchWorker, syncBatchStatusFromJobs } = require('../services/batchWorkerService')
+const figmaEvidenceCache = require('../services/figmaEvidenceCache')
 const {
+  LIST_SUBMISSION_EXCLUDE_FIELDS,
   attachEvaluationToSubmission,
   deduplicateSubmissions,
   fetchEvaluationsBySubmissionIds,
+  stripBinaryFieldsFromSubmission,
 } = require('./submissionController')
 const { syncSubmissionStatusFromEvaluation } = require('./evaluationController')
 const { buildReevaluationSummary, executeAiReevaluationForRequest } = require('./reevaluationController')
 const { validateFigmaUrl } = require('../services/designUrlValidator')
+const { computeEvidenceRevision } = require('../services/evidenceRevisionService')
+const { withMongoTransaction } = require('../services/transactionHelper')
+const {
+  acquireProcessingLease,
+  releaseProcessingLease,
+  renewProcessingLease,
+  startLeaseHeartbeat,
+  verifyProcessingLease,
+} = require('../services/processingLeaseService')
 const figmaInspector = require('../services/figmaInspector')
 const evaluationPreparer = require('../services/evaluationPreparer')
 const {
+  buildPaginationMeta,
   fail,
   handleControllerError,
   isValidObjectId,
   ok,
+  parsePaginationParams,
 } = require('./controllerUtils')
 
 function idStr(val) {
@@ -26,8 +45,6 @@ function idStr(val) {
   if (typeof val === 'object' && val._id) return String(val._id)
   return String(val)
 }
-
-const inFlightBatchItems = new Set()
 
 function computeDerivedReevalItemStatus(reevalDoc, batchItem) {
   if (reevalDoc && ['approved', 'rejected'].includes(reevalDoc.status)) {
@@ -127,13 +144,17 @@ async function hydrateBatches(batchDocs = []) {
   const [subs, reevalDocs] = await Promise.all([
     uniqueSubIds.length > 0
       ? Submission.find({ _id: { $in: uniqueSubIds } })
+          .select(LIST_SUBMISSION_EXCLUDE_FIELDS)
           .populate('studentId', 'name email avatar')
           .populate('assignmentId', 'title totalMarks courseId courseTitle unitId unitNumber unitTitle rubricId')
+          .lean()
       : [],
     uniqueReevalIds.length > 0
       ? ReevaluationRequest.find({ _id: { $in: uniqueReevalIds } })
+          .select('-appealEvidence.renderedImages')
           .populate('studentId', 'name email')
           .populate('assignmentId', 'title totalMarks')
+          .lean()
       : [],
   ])
 
@@ -143,7 +164,7 @@ async function hydrateBatches(batchDocs = []) {
   const subMap = new Map()
   for (const s of subs) {
     const evalDoc = evalMap.get(idStr(s._id)) || null
-    const hydratedSub = attachEvaluationToSubmission(s, evalDoc, { forStudent: false })
+    const hydratedSub = stripBinaryFieldsFromSubmission(attachEvaluationToSubmission(s, evalDoc, { forStudent: false }))
     subMap.set(idStr(s._id), hydratedSub)
   }
 
@@ -199,13 +220,95 @@ async function hydrateBatches(batchDocs = []) {
   })
 }
 
+async function buildCompactItemUpdate(batch, targetSubId) {
+  const plain = batch.toObject ? batch.toObject() : { ...batch }
+  const sid = idStr(targetSubId)
+  const batchMode = plain.batchMode === 'reevaluation' ? 'reevaluation' : 'initial'
+  const itemMeta = (plain.items || []).find((it) => idStr(it.submissionId) === sid) || {
+    submissionId: sid,
+    aiStatus: 'pending',
+    errorMessage: '',
+  }
+
+  const [subDoc, evalDoc, reevalDoc] = await Promise.all([
+    Submission.findById(sid)
+      .select(LIST_SUBMISSION_EXCLUDE_FIELDS)
+      .populate('studentId', 'name email avatar')
+      .populate('assignmentId', 'title totalMarks courseId courseTitle unitId unitNumber unitTitle rubricId')
+      .lean(),
+    Evaluation.findOne({ submissionId: sid }).lean(),
+    itemMeta.reevaluationRequestId
+      ? ReevaluationRequest.findById(itemMeta.reevaluationRequestId)
+          .select('-appealEvidence.renderedImages')
+          .populate('studentId', 'name email')
+          .populate('assignmentId', 'title totalMarks')
+          .lean()
+      : null,
+  ])
+
+  const sub = subDoc ? stripBinaryFieldsFromSubmission(attachEvaluationToSubmission(subDoc, evalDoc || null, { forStudent: false })) : null
+  const derivedStatus = sub ? computeDerivedItemStatus(sub, evalDoc, itemMeta, batchMode, reevalDoc) : itemMeta.aiStatus
+  const updatedItem = {
+    submissionId: sid,
+    reevaluationRequestId: itemMeta.reevaluationRequestId ? idStr(itemMeta.reevaluationRequestId) : null,
+    studentId: sub ? idStr(sub.studentId) : null,
+    aiStatus: itemMeta.aiStatus || 'pending',
+    derivedStatus,
+    errorMessage: itemMeta.errorMessage || '',
+    errorCategory: itemMeta.errorCategory || '',
+    errorDetails: itemMeta.errorDetails || '',
+    processedAt: itemMeta.processedAt || null,
+    submission: sub,
+    evaluation: evalDoc || null,
+    reEvaluation: reevalDoc ? buildReevaluationSummary(reevalDoc) : null,
+  }
+
+  const itemsList = Array.isArray(plain.items) ? plain.items : []
+  const completedCount = itemsList.filter((i) => i.aiStatus === 'completed' || i.aiStatus === 'review_required').length
+  const failedCount = itemsList.filter((i) => i.aiStatus === 'failed').length
+  const skippedCount = itemsList.filter((i) => i.aiStatus === 'skipped_finalized').length
+
+  return {
+    id: idStr(plain._id),
+    _id: plain._id,
+    status: plain.status,
+    batchMode,
+    totalCount: itemsList.length,
+    processedCount: completedCount + failedCount + skippedCount,
+    completedCount,
+    failedCount,
+    skippedCount,
+    compactItemUpdate: true,
+    updatedItem,
+  }
+}
+
 async function listBatches(req, res) {
   try {
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 20, maxLimit: 50 })
+    if (pagination.error) return fail(res, 400, pagination.error)
+
     const filter = { createdBy: req.user.userId }
     if (req.query.assignmentId && isValidObjectId(req.query.assignmentId)) {
       filter.assignmentId = req.query.assignmentId
     }
-    const batches = await BatchEvaluation.find(filter).sort({ createdAt: -1 }).limit(20)
+
+    if (pagination.enabled) {
+      const [batches, totalItems] = await Promise.all([
+        BatchEvaluation.find(filter)
+          .sort({ createdAt: -1, _id: -1 })
+          .skip(pagination.skip)
+          .limit(pagination.limit),
+        BatchEvaluation.countDocuments(filter),
+      ])
+      const hydrated = await hydrateBatches(batches)
+      return ok(res, 200, {
+        items: hydrated,
+        pagination: buildPaginationMeta({ page: pagination.page, limit: pagination.limit, totalItems }),
+      })
+    }
+
+    const batches = await BatchEvaluation.find(filter).sort({ createdAt: -1, _id: -1 }).limit(20)
     const hydrated = await hydrateBatches(batches)
     return ok(res, 200, hydrated)
   } catch (error) {
@@ -269,8 +372,17 @@ async function createBatch(req, res) {
         return fail(res, 400, 'No active pending re-evaluation requests found for this assignment')
       }
 
-      const frozenIds = reevalRequests.map((r) => r.submissionId)
-      const items = reevalRequests.map((r) => ({
+      const seenReevalSubIds = new Set()
+      const uniqueReevalRequests = []
+      for (const r of reevalRequests) {
+        const sid = idStr(r.submissionId)
+        if (!sid || seenReevalSubIds.has(sid)) continue
+        seenReevalSubIds.add(sid)
+        uniqueReevalRequests.push(r)
+      }
+
+      const frozenIds = uniqueReevalRequests.map((r) => r.submissionId)
+      const items = uniqueReevalRequests.map((r) => ({
         submissionId: r.submissionId,
         reevaluationRequestId: r._id,
         studentId: r.studentId,
@@ -382,6 +494,9 @@ async function updateBatch(req, res) {
       if (!allowed.includes(normalized)) {
         return fail(res, 400, 'Invalid batch status')
       }
+      if (batch.status === 'completed' && normalized !== 'completed') {
+        return fail(res, 409, 'Completed batches cannot be reopened')
+      }
       batch.status = normalized
     }
 
@@ -414,264 +529,384 @@ async function processBatchItem(req, res) {
     }
 
     const item = batch.items.find((i) => idStr(i.submissionId) === String(submissionId))
-    const submission = await Submission.findById(submissionId)
-    if (!submission) return fail(res, 404, 'Submission not found')
-
-    const assignment = await Assignment.findById(batch.assignmentId)
-    if (!assignment) return fail(res, 404, 'Assignment not found')
-
-    if (batch.batchMode === 'reevaluation') {
-      const targetReevalId = req.body?.reevaluationRequestId || item?.reevaluationRequestId
-      const reevalDoc = targetReevalId
-        ? await ReevaluationRequest.findById(targetReevalId)
-        : await ReevaluationRequest.findOne({
-            submissionId: submission._id,
-            assignmentId: assignment._id,
-          }).sort({ createdAt: -1 })
-
-      if (!reevalDoc) {
-        return fail(res, 404, 'Re-evaluation request not found for this batch item')
-      }
-
-      if (!['pending', 'under_review'].includes(reevalDoc.status)) {
-        if (item) {
-          item.aiStatus = 'skipped_finalized'
-          item.errorMessage = ''
-          item.errorCategory = ''
-          item.errorDetails = ''
-          await batch.save()
-        }
-        const [hydrated] = await hydrateBatches([batch])
-        return ok(res, 200, hydrated)
-      }
-
-      const reevalLockKey = `${String(batch._id)}::reeval::${String(reevalDoc._id)}`
-      if (inFlightBatchItems.has(reevalLockKey)) {
-        return fail(res, 409, 'AI re-evaluation is already in progress for this request')
-      }
-      inFlightBatchItems.add(reevalLockKey)
-
-      try {
-        if (item) {
-          item.aiStatus = 'processing'
-          item.errorMessage = ''
-          item.errorCategory = ''
-          item.errorDetails = ''
-          await batch.save()
-        }
-
-        const outcome = await executeAiReevaluationForRequest(reevalDoc, {
-          forceRefresh: Boolean(req.body?.forceRefresh),
-          preferUploadedEvidence: Boolean(req.body?.preferUploadedEvidence),
-        })
-
-        if (!outcome.ok) {
-          if (item) {
-            item.aiStatus = 'failed'
-            item.errorMessage = outcome.error || 'AI re-evaluation failed'
-            item.processedAt = new Date()
-          }
-          batch.status = 'review_required'
-          await batch.save()
-          const [hydrated] = await hydrateBatches([batch])
-          return res.status(outcome.statusCode || 502).json({
-            success: false,
-            message: outcome.error || 'AI re-evaluation failed',
-            data: hydrated,
-          })
-        }
-
-        if (item) {
-          item.aiStatus = 'review_required'
-          item.errorMessage = ''
-          item.errorCategory = ''
-          item.errorDetails = ''
-          item.processedAt = new Date()
-        }
-        batch.status = 'review_required'
-        await batch.save()
-
-        const [hydrated] = await hydrateBatches([batch])
-        return ok(res, 200, hydrated)
-      } finally {
-        inFlightBatchItems.delete(reevalLockKey)
-      }
-    }
-
-    // Never overwrite finalized evaluations
-    const existingEval = await Evaluation.findOne({ submissionId: submission._id })
-    if (existingEval && existingEval.status === 'approved') {
-      if (item) {
-        item.aiStatus = 'skipped_finalized'
-        item.errorMessage = ''
-        item.errorCategory = ''
-        item.errorDetails = ''
-        await batch.save()
-      }
-      await syncSubmissionStatusFromEvaluation(submission._id, 'approved')
-      const [hydrated] = await hydrateBatches([batch])
-      return ok(res, 200, hydrated)
-    }
-
-    const lockKey = `${String(batch._id)}::${String(submission._id)}`
-    if (inFlightBatchItems.has(lockKey)) {
-      return fail(res, 409, 'AI evaluation is already in progress for this submission')
-    }
-    inFlightBatchItems.add(lockKey)
-
-    try {
-    if (item) {
-      item.aiStatus = 'processing'
-      item.errorMessage = ''
-      item.errorCategory = ''
-      item.errorDetails = ''
-      await batch.save()
-    }
-
-    let rubric = assignment.rubricId ? await Rubric.findById(assignment.rubricId) : null
-    if (!rubric) {
-      rubric = await Rubric.findOne({ assignmentId: assignment._id })
-    }
-    const criteria = rubric?.criteria || []
-
-    let inspectionResult = null
-    const designUrl = submission.figmaUrl || submission.figjamUrl || ''
-    const figmaValidation = validateFigmaUrl(designUrl, { optional: true })
-    const hasUploadedPluginEvidence = Boolean(submission.alternativeEvidence && submission.alternativeEvidence.ok)
-    const figmaEvidenceCache = require('../services/figmaEvidenceCache')
-    const cooldownState = await figmaEvidenceCache.getActiveCooldown()
-
-    if (hasUploadedPluginEvidence && (req.body?.preferUploadedEvidence || cooldownState.active || !process.env.FIGMA_ACCESS_TOKEN)) {
-      inspectionResult = submission.alternativeEvidence
-    } else if (figmaValidation.isValid && figmaValidation.fileKey) {
-      inspectionResult = await figmaInspector.inspectFigmaDesign(designUrl, {
-        includeImages: true,
-        studentId: submission.studentId,
-        submissionId: submission._id,
-        assignmentId: assignment._id,
-        submissionSubmittedAt: submission.submittedAt,
+    const outcome = await executeBatchItem({
+      batch,
+      submissionId,
+      reevaluationRequestId: req.body?.reevaluationRequestId || item?.reevaluationRequestId,
+      options: {
         forceRefresh: Boolean(req.body?.forceRefresh),
-      })
-      if (!inspectionResult?.ok && hasUploadedPluginEvidence) {
-        inspectionResult = submission.alternativeEvidence
-      }
-    } else if (hasUploadedPluginEvidence) {
-      inspectionResult = submission.alternativeEvidence
-    }
-
-    const draftData = await evaluationPreparer.prepareEvaluationDraft({
-      criteria,
-      submission,
-      assignmentTotalMarks: assignment.totalMarks || 20,
-      assignmentTitle: assignment.title || '',
-      assignmentDescription: assignment.description || '',
-      assignmentRequirements: assignment.requirements || [],
-      inspectionResult,
+        preferUploadedEvidence: Boolean(req.body?.preferUploadedEvidence),
+      },
     })
 
-    if (draftData.error) {
-      if (item) {
-        item.aiStatus = 'failed'
-        item.errorMessage = draftData.error
-        item.errorCategory = draftData.errorCategory || ''
-        item.errorDetails = draftData.errorDetails || ''
-        item.processedAt = new Date()
-      }
-      batch.status = 'review_required'
-      await batch.save()
-      const [hydrated] = await hydrateBatches([batch])
-      return res.status(draftData.statusCode || 502).json({
+    const refreshedBatch = await BatchEvaluation.findById(batch._id)
+    const remainingPending = (refreshedBatch?.items || []).some((i) => i.aiStatus === 'pending' || i.aiStatus === 'processing')
+    if (refreshedBatch && !remainingPending && refreshedBatch.status !== 'paused' && refreshedBatch.status !== 'cancelled') {
+      refreshedBatch.status = 'review_required'
+      await refreshedBatch.save()
+    }
+
+    if (!outcome.ok) {
+      const [hydrated] = await hydrateBatches([refreshedBatch || batch])
+      return res.status(outcome.statusCode || 502).json({
         success: false,
-        message: draftData.error,
-        errorCategory: draftData.errorCategory || '',
-        errorDetails: draftData.errorDetails || '',
+        message: outcome.error || 'Batch item processing failed',
+        errorCategory: outcome.errorCategory || '',
+        errorDetails: outcome.errorDetails || '',
         data: hydrated,
       })
     }
 
-    let evaluation = await Evaluation.findOne({ submissionId: submission._id })
-    if (evaluation && evaluation.status === 'approved') {
-      if (item) {
-        item.aiStatus = 'skipped_finalized'
-        item.errorMessage = ''
-        item.errorCategory = ''
-        item.errorDetails = ''
-      }
-      await batch.save()
-      const [hydrated] = await hydrateBatches([batch])
-      return ok(res, 200, hydrated)
-    }
-    if (evaluation) {
-      evaluation.criteriaResults = draftData.criteriaResults
-      evaluation.aiFeedback = draftData.aiFeedback
-      evaluation.aiSuggestedMarks = draftData.aiSuggestedMarks
-      evaluation.inspectionMetadata = draftData.inspectionMetadata
-      evaluation.evidenceSummary = draftData.evidenceSummary
-      evaluation.pipelineVersion = draftData.pipelineVersion || 2
-      evaluation.status = 'ai_review_complete'
-      await evaluation.save()
-    } else {
-      try {
-        evaluation = await Evaluation.create({
-          submissionId: submission._id,
-          assignmentId: assignment._id,
-          studentId: submission.studentId,
-          criteriaResults: draftData.criteriaResults,
-          aiFeedback: draftData.aiFeedback,
-          aiSuggestedMarks: draftData.aiSuggestedMarks,
-          inspectionMetadata: draftData.inspectionMetadata,
-          evidenceSummary: draftData.evidenceSummary,
-          pipelineVersion: draftData.pipelineVersion || 2,
-          status: 'ai_review_complete',
-        })
-      } catch (createErr) {
-        if (createErr?.code === 11000) {
-          evaluation = await Evaluation.findOne({ submissionId: submission._id })
-          if (evaluation && evaluation.status !== 'approved') {
-            evaluation.criteriaResults = draftData.criteriaResults
-            evaluation.aiFeedback = draftData.aiFeedback
-            evaluation.aiSuggestedMarks = draftData.aiSuggestedMarks
-            evaluation.inspectionMetadata = draftData.inspectionMetadata
-            evaluation.evidenceSummary = draftData.evidenceSummary
-            evaluation.pipelineVersion = draftData.pipelineVersion || 2
-            evaluation.status = 'ai_review_complete'
-            await evaluation.save()
-          }
-        } else {
-          throw createErr
-        }
-      }
+    const useCompact = req.body?.compact === true || req.query?.compact === 'true'
+    if (useCompact) {
+      const compactPayload = await buildCompactItemUpdate(refreshedBatch || batch, submissionId)
+      return ok(res, 200, compactPayload)
     }
 
-    await syncSubmissionStatusFromEvaluation(submission._id, 'ai_review_complete')
-
-    if (item) {
-      item.aiStatus = 'review_required'
-      item.errorMessage = ''
-      item.errorCategory = ''
-      item.errorDetails = ''
-      item.processedAt = new Date()
-    }
-    const remainingPending = batch.items.some((i) => i.aiStatus === 'pending' || i.aiStatus === 'processing')
-    if (!remainingPending && batch.status !== 'paused' && batch.status !== 'cancelled') {
-      batch.status = 'review_required'
-    }
-    await batch.save()
-
-    const [hydrated] = await hydrateBatches([batch])
+    const [hydrated] = await hydrateBatches([refreshedBatch || batch])
     return ok(res, 200, hydrated)
-    } finally {
-      inFlightBatchItems.delete(lockKey)
+  } catch (error) {
+    return handleControllerError(res, error)
+  }
+}
+
+async function buildBatchProgressPayload(batch) {
+  const plain = batch.toObject ? batch.toObject() : { ...batch }
+  const items = Array.isArray(plain.items) ? plain.items : []
+  const [jobs, evalDocs, cooldown] = await Promise.all([
+    BatchJob.find({ batchId: plain._id }).lean(),
+    Evaluation.find({ submissionId: { $in: items.map((i) => i.submissionId) } })
+      .select('submissionId status aiSuggestedMarks finalMarks facilitatorMarks')
+      .lean(),
+    figmaEvidenceCache.getActiveCooldown(),
+  ])
+
+  const jobBySubId = new Map(jobs.map((j) => [idStr(j.submissionId), j]))
+  const evalBySubId = new Map(evalDocs.map((e) => [idStr(e.submissionId), e]))
+
+  const compactItems = items.map((it) => {
+    const sid = idStr(it.submissionId)
+    const job = jobBySubId.get(sid)
+    const ev = evalBySubId.get(sid)
+    return {
+      submissionId: sid,
+      reevaluationRequestId: it.reevaluationRequestId ? idStr(it.reevaluationRequestId) : null,
+      aiStatus: it.aiStatus || 'pending',
+      jobState: job?.state || null,
+      attemptCount: job?.attemptCount || 0,
+      retryEligible: Boolean(job?.retryEligible),
+      nextEligibleAt: job?.nextEligibleAt || null,
+      errorCategory: job?.errorCategory || it.errorCategory || '',
+      errorMessage: job?.errorMessage || it.errorMessage || '',
+      processedAt: it.processedAt || job?.completedAt || null,
+      evaluationStatus: ev?.status || null,
+      aiSuggestedMarks: ev?.aiSuggestedMarks ?? null,
+      finalMarks: ev?.finalMarks ?? null,
     }
+  })
+
+  const queuedCount = compactItems.filter((i) => i.jobState === 'queued').length
+  const processingCount = compactItems.filter((i) => i.jobState === 'processing' || i.aiStatus === 'processing').length
+  const deferredCount = compactItems.filter((i) => i.jobState === 'deferred').length
+  const completedCount = compactItems.filter((i) => i.aiStatus === 'review_required' || i.jobState === 'completed').length
+  const failedCount = compactItems.filter((i) => i.aiStatus === 'failed' || i.jobState === 'failed').length
+  const skippedCount = compactItems.filter((i) => i.aiStatus === 'skipped_finalized' || i.jobState === 'skipped_finalized').length
+  const academicFinalizedCount = compactItems.filter((i) => i.evaluationStatus === 'approved').length
+
+  const activeJobsRemaining = queuedCount + processingCount + deferredCount
+  const isTerminal = !['processing', 'pending'].includes(plain.status) && activeJobsRemaining === 0
+
+  return {
+    id: idStr(plain._id),
+    _id: plain._id,
+    status: plain.status,
+    batchMode: plain.batchMode || 'initial',
+    totalCount: compactItems.length,
+    queuedCount,
+    processingCount,
+    deferredCount,
+    completedCount,
+    failedCount,
+    skippedCount,
+    academicFinalizedCount,
+    remainingCount: activeJobsRemaining,
+    isTerminal,
+    cooldownActive: Boolean(cooldown?.active),
+    cooldownMessage: cooldown?.active ? cooldown.error : '',
+    items: compactItems,
+  }
+}
+
+async function scheduleBatchJobs(batch, { includeFailed = false, forceRefresh = false, preferUploadedEvidence = false } = {}) {
+  const items = Array.isArray(batch.items) ? batch.items : []
+  const subIds = items.map((i) => i.submissionId)
+
+  const [evalDocs, reevalDocs] = await Promise.all([
+    Evaluation.find({ submissionId: { $in: subIds } }).select('submissionId status').lean(),
+    batch.batchMode === 'reevaluation'
+      ? ReevaluationRequest.find({ _id: { $in: items.map((i) => i.reevaluationRequestId).filter(Boolean) } }).select('_id status').lean()
+      : [],
+  ])
+  const evalMap = new Map(evalDocs.map((e) => [idStr(e.submissionId), e]))
+  const reevalMap = new Map(reevalDocs.map((r) => [idStr(r._id), r]))
+
+  const now = new Date()
+  const bulkOps = []
+  for (const it of items) {
+    const sid = idStr(it.submissionId)
+    if (it.aiStatus === 'review_required' || it.aiStatus === 'skipped_finalized') continue
+    if (it.aiStatus === 'failed' && !includeFailed) continue
+
+    const isFinalized =
+      batch.batchMode === 'reevaluation'
+        ? !['pending', 'under_review'].includes(reevalMap.get(idStr(it.reevaluationRequestId))?.status)
+        : evalMap.get(sid)?.status === 'approved'
+
+    if (isFinalized) {
+      it.aiStatus = 'skipped_finalized'
+      continue
+    }
+
+    const setOnInsert = {
+      batchId: batch._id,
+      submissionId: it.submissionId,
+      reevaluationRequestId: it.reevaluationRequestId || null,
+      assignmentId: batch.assignmentId,
+      createdBy: batch.createdBy,
+      batchMode: batch.batchMode || 'initial',
+      queuedAt: now,
+      maxAttempts: 2,
+      retryEligible: false,
+    }
+    if (!includeFailed) {
+      setOnInsert.state = 'queued'
+      setOnInsert.attemptCount = 0
+      setOnInsert.nextEligibleAt = null
+      setOnInsert.errorCategory = ''
+      setOnInsert.errorMessage = ''
+      setOnInsert.options = { forceRefresh, preferUploadedEvidence }
+    }
+
+    const update = { $setOnInsert: setOnInsert }
+    if (includeFailed) {
+      update.$set = {
+        state: 'queued',
+        attemptCount: 0,
+        nextEligibleAt: null,
+        errorCategory: '',
+        errorMessage: '',
+        options: { forceRefresh, preferUploadedEvidence },
+      }
+    }
+
+    const filter = includeFailed
+      ? { batchId: batch._id, submissionId: it.submissionId, state: { $nin: ['completed', 'skipped_finalized'] } }
+      : { batchId: batch._id, submissionId: it.submissionId }
+
+    bulkOps.push({
+      updateOne: {
+        filter,
+        update,
+        upsert: true,
+      },
+    })
+  }
+
+  if (bulkOps.length > 0) {
+    try {
+      await BatchJob.bulkWrite(bulkOps, { ordered: false })
+    } catch (err) {
+      const writeErrors = Array.isArray(err?.writeErrors) ? err.writeErrors : []
+      const onlyDuplicateKeys = writeErrors.length > 0 && writeErrors.every((we) => we?.code === 11000)
+      if (!onlyDuplicateKeys && err?.code !== 11000) {
+        throw err
+      }
+    }
+  }
+
+  return bulkOps.length
+}
+
+async function assertActiveFacilitatorAndAssignment(req, batch) {
+  if (mongoose.connection?.readyState !== 1 || !mongoose.connection?.db) {
+    return null
+  }
+  const [facDoc, asgDoc] = await Promise.all([
+    User.findById(req.user.userId).select('role isActive courseId cohort enrolledCourseIds').lean(),
+    Assignment.findById(batch.assignmentId).select('_id createdBy courseId cohort').lean(),
+  ])
+  if (!facDoc || facDoc.role !== 'facilitator' || facDoc.isActive === false) {
+    return { statusCode: 403, message: 'Facilitator account is disabled or unauthorized' }
+  }
+  if (!asgDoc) {
+    return { statusCode: 404, message: 'Target assignment no longer exists' }
+  }
+  if (String(asgDoc.createdBy) !== String(batch.createdBy)) {
+    return { statusCode: 403, message: 'Facilitator no longer owns the target assignment for this batch' }
+  }
+  if (
+    asgDoc.courseId &&
+    Array.isArray(facDoc.enrolledCourseIds) &&
+    facDoc.enrolledCourseIds.length > 0 &&
+    !facDoc.enrolledCourseIds.includes(asgDoc.courseId)
+  ) {
+    return { statusCode: 403, message: 'Facilitator is not authorized for the target assignment course' }
+  }
+  if (asgDoc.cohort && facDoc.cohort && asgDoc.cohort !== facDoc.cohort) {
+    return { statusCode: 403, message: 'Facilitator is not authorized for the target assignment cohort' }
+  }
+  return null
+}
+
+async function startBatch(req, res) {
+  if (!isValidObjectId(req.params.id)) return fail(res, 400, 'Invalid batch ID')
+  try {
+    const batch = await BatchEvaluation.findById(req.params.id)
+    if (!batch) return fail(res, 404, 'Batch evaluation not found')
+    if (batch.createdBy.toString() !== req.user.userId) {
+      return fail(res, 403, 'You do not own this batch evaluation')
+    }
+    if (batch.status === 'completed') {
+      return fail(res, 409, 'Completed batches cannot be restarted')
+    }
+    const authErr = await assertActiveFacilitatorAndAssignment(req, batch)
+    if (authErr) return fail(res, authErr.statusCode, authErr.message)
+
+    await scheduleBatchJobs(batch, {
+      includeFailed: Boolean(req.body?.includeFailed),
+      forceRefresh: Boolean(req.body?.forceRefresh),
+      preferUploadedEvidence: Boolean(req.body?.preferUploadedEvidence),
+    })
+
+    batch.status = 'processing'
+    await batch.save()
+    await syncBatchStatusFromJobs(batch._id)
+    nudgeDefaultBatchWorker()
+
+    const refreshed = await BatchEvaluation.findById(batch._id)
+    const progress = await buildBatchProgressPayload(refreshed || batch)
+    return ok(res, 202, progress)
+  } catch (error) {
+    return handleControllerError(res, error)
+  }
+}
+
+async function getBatchProgress(req, res) {
+  if (!isValidObjectId(req.params.id)) return fail(res, 400, 'Invalid batch ID')
+  try {
+    const batch = await BatchEvaluation.findById(req.params.id).lean()
+    if (!batch) return fail(res, 404, 'Batch evaluation not found')
+    if (String(batch.createdBy) !== req.user.userId) {
+      return fail(res, 403, 'You do not own this batch evaluation')
+    }
+    const progress = await buildBatchProgressPayload(batch)
+    return ok(res, 200, progress)
+  } catch (error) {
+    return handleControllerError(res, error)
+  }
+}
+
+async function pauseBatch(req, res) {
+  if (!isValidObjectId(req.params.id)) return fail(res, 400, 'Invalid batch ID')
+  try {
+    const batch = await BatchEvaluation.findById(req.params.id)
+    if (!batch) return fail(res, 404, 'Batch evaluation not found')
+    if (batch.createdBy.toString() !== req.user.userId) {
+      return fail(res, 403, 'You do not own this batch evaluation')
+    }
+    if (batch.status === 'completed') {
+      return fail(res, 409, 'Completed batches cannot be paused')
+    }
+    batch.status = 'paused'
+    await batch.save()
+    const progress = await buildBatchProgressPayload(batch)
+    return ok(res, 200, progress)
+  } catch (error) {
+    return handleControllerError(res, error)
+  }
+}
+
+async function resumeBatch(req, res) {
+  if (!isValidObjectId(req.params.id)) return fail(res, 400, 'Invalid batch ID')
+  try {
+    const batch = await BatchEvaluation.findById(req.params.id)
+    if (!batch) return fail(res, 404, 'Batch evaluation not found')
+    if (batch.createdBy.toString() !== req.user.userId) {
+      return fail(res, 403, 'You do not own this batch evaluation')
+    }
+    if (batch.status === 'completed') {
+      return fail(res, 409, 'Completed batches cannot be resumed')
+    }
+    const authErr = await assertActiveFacilitatorAndAssignment(req, batch)
+    if (authErr) return fail(res, authErr.statusCode, authErr.message)
+    await scheduleBatchJobs(batch, { includeFailed: false })
+    batch.status = 'processing'
+    await batch.save()
+    await syncBatchStatusFromJobs(batch._id)
+    nudgeDefaultBatchWorker()
+
+    const refreshed = await BatchEvaluation.findById(batch._id)
+    const progress = await buildBatchProgressPayload(refreshed || batch)
+    return ok(res, 202, progress)
+  } catch (error) {
+    return handleControllerError(res, error)
+  }
+}
+
+async function retryBatch(req, res) {
+  if (!isValidObjectId(req.params.id)) return fail(res, 400, 'Invalid batch ID')
+  try {
+    const batch = await BatchEvaluation.findById(req.params.id)
+    if (!batch) return fail(res, 404, 'Batch evaluation not found')
+    if (batch.createdBy.toString() !== req.user.userId) {
+      return fail(res, 403, 'You do not own this batch evaluation')
+    }
+    if (batch.status === 'completed') {
+      return fail(res, 409, 'Completed batches cannot be retried')
+    }
+    const authErr = await assertActiveFacilitatorAndAssignment(req, batch)
+    if (authErr) return fail(res, authErr.statusCode, authErr.message)
+
+    const cooldown = await figmaEvidenceCache.getActiveCooldown()
+    if (cooldown?.active && !req.body?.preferUploadedEvidence) {
+      return res.status(429).json({
+        success: false,
+        message: cooldown.error || 'Figma API rate limit cooldown active. Please wait before retrying.',
+        errorCategory: 'cooldown',
+        retryAfterSeconds: cooldown.remainingSeconds,
+      })
+    }
+
+    await scheduleBatchJobs(batch, {
+      includeFailed: true,
+      forceRefresh: Boolean(req.body?.forceRefresh),
+      preferUploadedEvidence: Boolean(req.body?.preferUploadedEvidence),
+    })
+
+    batch.status = 'processing'
+    await batch.save()
+    await syncBatchStatusFromJobs(batch._id)
+    nudgeDefaultBatchWorker()
+
+    const refreshed = await BatchEvaluation.findById(batch._id)
+    const progress = await buildBatchProgressPayload(refreshed || batch)
+    return ok(res, 202, progress)
   } catch (error) {
     return handleControllerError(res, error)
   }
 }
 
 module.exports = {
+  buildBatchProgressPayload,
   createBatch,
   getBatch,
+  getBatchProgress,
   listBatches,
+  pauseBatch,
   processBatchItem,
+  resumeBatch,
+  retryBatch,
+  scheduleBatchJobs,
+  startBatch,
   updateBatch,
 }

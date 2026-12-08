@@ -322,7 +322,29 @@ test('Evidence-First Evaluation Accuracy & Grounding Suite (17 Fixtures)', async
       assignmentTitle: 'Banking Onboarding KYC Verification Flow',
       assignmentDescription: 'Mobile identity verification workflow and document upload accessibility.',
       inspectionResult: inspection,
-      geminiService: makeMockGemini({ ratio: 0.9, status: 'PASS' }),
+      geminiService: {
+        DEFAULT_MODEL: 'gemini-2.5-flash',
+        evaluateWithGemini: async () => ({
+          ok: true,
+          model: 'gemini-2.5-flash',
+          data: {
+            criteriaEvaluations: DESIGN_CRITERIA.map((c, idx) => ({
+              criterionName: c.name,
+              ratio: idx === 0 ? 0 : 0.2,
+              status: idx === 0 ? 'MISSING' : 'PARTIAL',
+              notes: 'Evaluated from evidence; unrelated domain.',
+              evidenceRefs: ['E1'],
+            })),
+            strengths: [],
+            missingRequirements: [],
+            improvements: [],
+            relevanceAssessment: {
+              status: 'UNRELATED',
+              rationale: 'Submitted Pizza Recipe Banner has zero keyword alignment with Banking Onboarding KYC Verification Flow.',
+            },
+          },
+        }),
+      },
     })
     assert.ok(draft.aiSuggestedMarks <= 4)
     assert.match(draft.criteriaResults[0].automatedNotes, /Relevance Warning/i)

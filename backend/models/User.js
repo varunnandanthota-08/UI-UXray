@@ -40,6 +40,14 @@ const userSchema = new mongoose.Schema(
       type: [String],
       default: ['course-uiux-101'],
     },
+    isActive: {
+      type: Boolean,
+      default: true,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
     createdAt: {
       type: Date,
       default: Date.now,

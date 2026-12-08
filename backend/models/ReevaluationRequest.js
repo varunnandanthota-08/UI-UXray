@@ -63,12 +63,27 @@ const reevaluationRequestSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    appealEvidence: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    appealEvidenceRevision: {
+      type: String,
+      default: null,
+    },
+    evaluationVersionReviewed: {
+      type: Number,
+      default: 1,
+    },
   },
   { timestamps: true },
 )
 
 reevaluationRequestSchema.index({ submissionId: 1 })
-reevaluationRequestSchema.index({ evaluationId: 1 })
+reevaluationRequestSchema.index(
+  { evaluationId: 1 },
+  { unique: true, partialFilterExpression: { status: { $in: ['pending', 'under_review'] } } },
+)
 reevaluationRequestSchema.index({ studentId: 1 })
 reevaluationRequestSchema.index({ assignmentId: 1, status: 1 })
 

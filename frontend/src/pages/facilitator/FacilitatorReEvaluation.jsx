@@ -87,6 +87,7 @@ export const FacilitatorReEvaluation = () => {
   const [reEvaluationResolutionNotes, setReEvaluationResolutionNotes] = useState(
     evaluation?.reEvaluation?.resolutionNotes || ''
   );
+  const [appliedAiAdvisoryRevision, setAppliedAiAdvisoryRevision] = useState(null);
 
   useEffect(() => {
     if (!evaluation) return;
@@ -111,6 +112,7 @@ export const FacilitatorReEvaluation = () => {
   const [showConfirmFinalize, setShowConfirmFinalize] = useState(false);
   const [alertBanner, setAlertBanner] = useState(null);
   const [isRunningAi, setIsRunningAi] = useState(false);
+  const [isSubmittingAction, setIsSubmittingAction] = useState(false);
 
   const linkedRubric = useMemo(() => {
     if (!evaluation) return null;
@@ -203,6 +205,7 @@ export const FacilitatorReEvaluation = () => {
 
     setRevisedScores(nextScores);
     setRevisedCriterionFeedback(nextFeedback);
+    setAppliedAiAdvisoryRevision(advisory.evaluatedEvidenceRevision || '__ai_applied__');
     if (Array.isArray(advisory.strengths) && advisory.strengths.length > 0) {
       setRevisedStrengths(advisory.strengths.join('\n'));
     }
@@ -221,6 +224,7 @@ export const FacilitatorReEvaluation = () => {
     setRevisedStrengths(originalVersion.strengths || '');
     setRevisedGrowthAreas(originalVersion.growthAreas || '');
     setRevisedGeneralFeedback(originalVersion.generalFeedback || '');
+    setAppliedAiAdvisoryRevision(null);
     setAlertBanner({ type: 'success', text: 'Draft reset to Original Finalized Grade marks and feedback.' });
   };
 
@@ -231,6 +235,8 @@ export const FacilitatorReEvaluation = () => {
   };
 
   const handleApprove = async () => {
+    if (isSubmittingAction) return;
+    setIsSubmittingAction(true);
     try {
       const updated = await evaluationApi.approveReEvaluation(evaluation.id, 'Facilitator initiated review.');
       if (updated) {
@@ -240,15 +246,19 @@ export const FacilitatorReEvaluation = () => {
       }
     } catch (err) {
       setAlertBanner({ type: 'warning', text: err.message || 'Failed to approve re-evaluation' });
+    } finally {
+      setIsSubmittingAction(false);
     }
   };
 
   const handleDecline = async () => {
+    if (isSubmittingAction) return;
     if (!declineReason.trim()) {
-      alert('Please provide a reason for declining the re-evaluation request.');
+      setAlertBanner({ type: 'warning', text: 'Please provide a reason for declining the re-evaluation request.' });
       return;
     }
 
+    setIsSubmittingAction(true);
     try {
       const updated = await evaluationApi.rejectReEvaluation(evaluation.id, declineReason);
       if (updated) {
@@ -259,12 +269,16 @@ export const FacilitatorReEvaluation = () => {
       }
     } catch (err) {
       setAlertBanner({ type: 'warning', text: err.message || 'Failed to decline re-evaluation' });
+    } finally {
+      setIsSubmittingAction(false);
     }
   };
 
   const handleFinalizeRevision = async () => {
+    if (isSubmittingAction) return;
     if (!reEvaluationResolutionNotes.trim()) {
-      alert('Please provide resolution notes explaining your assessment verdict.');
+      setShowConfirmFinalize(false);
+      setAlertBanner({ type: 'warning', text: 'Please provide resolution notes explaining your assessment verdict.' });
       return;
     }
 
@@ -275,9 +289,18 @@ export const FacilitatorReEvaluation = () => {
       revisedGrowthAreas,
       revisedGeneralFeedback,
       revisedTotalScore,
-      reEvaluationResolutionNotes
+      reEvaluationResolutionNotes,
+      ...(appliedAiAdvisoryRevision
+        ? {
+            applyAiAdvisory: true,
+            ...(appliedAiAdvisoryRevision !== '__ai_applied__'
+              ? { aiAdvisoryRevision: appliedAiAdvisoryRevision }
+              : {}),
+          }
+        : {}),
     };
 
+    setIsSubmittingAction(true);
     try {
       const updated = await evaluationApi.finalizeReEvaluation(evaluation.id, revisionPayload);
       if (updated) {
@@ -287,7 +310,23 @@ export const FacilitatorReEvaluation = () => {
         setTimeout(() => navigate('/facilitator/evaluations'), 2000);
       }
     } catch (err) {
-      setAlertBanner({ type: 'warning', text: err.message || 'Failed to finalize re-evaluation' });
+      setShowConfirmFinalize(false);
+      if (err?.response?.status === 409) {
+        try {
+          const latestEval = await evaluationApi.getEvaluationById(evaluation.id);
+          if (latestEval) setEvaluation(latestEval);
+        } catch {
+          // Non-fatal refresh failure
+        }
+      }
+      setAlertBanner({
+        type: 'warning',
+        text: err?.response?.status === 409
+          ? (err.message || 'This appeal was already resolved. Loaded the latest evaluation state.')
+          : (err.message || 'Failed to finalize re-evaluation')
+      });
+    } finally {
+      setIsSubmittingAction(false);
     }
   };
 
@@ -534,6 +573,11 @@ export const FacilitatorReEvaluation = () => {
             <p className="text-[11px] text-brand-text-secondary mt-0.5">
               Independent evidence-grounded reassessment of the student appeal. Original finalized marks remain untouched until you explicitly apply or finalize.
             </p>
+            {evaluation.reEvaluation?.aiAdvisory?.isStale && (
+              <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 mt-2">
+                Stale AI advisory — submission evidence changed after this advisory was generated. Regenerate AI Advisory before applying.
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -558,6 +602,8 @@ export const FacilitatorReEvaluation = () => {
                 variant="primary"
                 size="sm"
                 onClick={handleApplyAiSuggestions}
+                disabled={Boolean(evaluation.reEvaluation?.aiAdvisory?.isStale)}
+                title={evaluation.reEvaluation?.aiAdvisory?.isStale ? 'Stale AI advisory — regenerate before applying' : 'Apply AI Suggestions'}
                 className="text-xs font-bold"
                 leftIcon={<Check className="w-3.5 h-3.5" />}
               >
@@ -763,7 +809,13 @@ export const FacilitatorReEvaluation = () => {
                           type="number"
                           min="0"
                           max={crit.resolvedMaxMarks}
-                          step="1"
+                          step={
+                            selectedRequest?.rubric?.scoringPrecision === 'half'
+                              ? '0.5'
+                              : selectedRequest?.rubric?.scoringPrecision === 'decimal'
+                                ? '0.01'
+                                : '1'
+                          }
                           disabled={isCompleted}
                           value={currentVal}
                           onChange={(e) => handleScoreChange(crit.id, e.target.value, crit.resolvedMaxMarks)}

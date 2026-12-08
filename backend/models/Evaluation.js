@@ -192,6 +192,13 @@ const evaluationVersionSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    rubricSnapshot: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    evidenceProvenance: {
+      type: mongoose.Schema.Types.Mixed,
+    },
   },
   { _id: false, timestamps: true },
 )
@@ -370,10 +377,23 @@ const evaluationSchema = new mongoose.Schema(
       type: [evaluationVersionSchema],
       default: [],
     },
+    rubricSnapshot: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
+    },
+    evaluatedEvidenceRevision: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    isStale: {
+      type: Boolean,
+      default: false,
+    },
   },
   { timestamps: true },
 )
 
-evaluationSchema.index({ submissionId: 1 })
+evaluationSchema.index({ submissionId: 1 }, { unique: true })
 
 module.exports = mongoose.model('Evaluation', evaluationSchema)

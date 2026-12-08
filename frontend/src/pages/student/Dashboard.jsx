@@ -8,6 +8,7 @@ import UnitProgressTimeline from '../../components/student/UnitProgressTimeline'
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import KpiCard from '../../components/ui/KpiCard';
 import { CardSkeleton } from '../../components/ui/Skeleton';
 import EmptyState from '../../components/ui/EmptyState';
 import { 
@@ -197,19 +198,14 @@ export const Dashboard = () => {
       </div>
 
       {/* Metric Cards (Compact grid matching Facilitator Dashboard) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 md:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         {metrics.map((m, idx) => (
-          <div
+          <KpiCard
             key={idx}
-            className="min-w-0 bg-white rounded-2xl border border-brand-border p-4 shadow-soft hover:shadow-card transition-all flex flex-col justify-between"
-          >
-            <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-              {m.label}
-            </span>
-            <span className={`text-2xl md:text-3xl font-black mt-2 block ${m.color}`}>
-              {m.value}
-            </span>
-          </div>
+            label={m.label}
+            value={m.value}
+            valueClassName={m.color}
+          />
         ))}
       </div>
 

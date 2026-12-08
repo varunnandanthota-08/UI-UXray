@@ -89,7 +89,7 @@ export const CourseDetails = () => {
       </div>
 
       {/* Course Header Banner */}
-      <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft space-y-6">
+      <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-soft space-y-4 sm:space-y-5">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-6">
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-brand-blue-light text-brand-blue text-xs font-bold rounded-full uppercase tracking-wider">

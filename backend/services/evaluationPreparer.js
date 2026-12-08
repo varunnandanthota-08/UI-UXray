@@ -15,6 +15,7 @@
 const { calculateRubricScore } = require('./rubricScorer')
 const { CANVA_GUIDANCE_MESSAGE, isCanvaUrl, validateFigmaUrl } = require('./designUrlValidator')
 const { ARTIFACT_INSPECTION_STATES } = require('./figmaInspector')
+const { analyzePrototypeGraph } = require('./prototypeGraphAnalyzer')
 const geminiEvaluator = require('./geminiEvaluator')
 
 const DEFAULT_MAX_MEDIA_PARTS = 4
@@ -303,9 +304,19 @@ function buildEvidenceLedger({
           { stickySamples: summ.stickySamples || [], textSamples: summ.textSamples || [] }
         )
       } else {
-        const framesList = Array.isArray(inspectionResult.evidence?.frames) ? inspectionResult.evidence.frames : []
-        const protoList = Array.isArray(inspectionResult.evidence?.prototypeConnections)
-          ? inspectionResult.evidence.prototypeConnections
+        const rawNodes = Array.isArray(inspectionResult.evidence?.nodes) ? inspectionResult.evidence.nodes : []
+        const framesList =
+          Array.isArray(inspectionResult.evidence?.frames) && inspectionResult.evidence.frames.length > 0
+            ? inspectionResult.evidence.frames
+            : rawNodes.filter((n) => n && n.type === 'FRAME' && Number(n.depth) <= 2)
+        const protoList =
+          Array.isArray(inspectionResult.evidence?.prototypeConnections) && inspectionResult.evidence.prototypeConnections.length > 0
+            ? inspectionResult.evidence.prototypeConnections
+            : Array.isArray(summ.prototypeSamples)
+            ? summ.prototypeSamples
+            : []
+        const selectedCandidates = Array.isArray(summ.coverageTelemetry?.selectedScreenCandidates)
+          ? summ.coverageTelemetry.selectedScreenCandidates
           : []
         addEvidence(
           evidenceCategory,
@@ -314,20 +325,29 @@ function buildEvidenceLedger({
           {
             colors: summ.colors || [],
             typography: summ.typography || [],
+            layoutSummary: summ.layoutSummary || null,
+            typographySummary: summ.typographySummary || null,
+            coverageTelemetry: summ.coverageTelemetry || null,
+            flowStartingPointIds: Array.isArray(summ.flowStartingPointIds) ? summ.flowStartingPointIds : [],
+            truncatedPrototypeConnections: Boolean(summ.truncatedPrototypeConnections),
+            primaryScreenCandidates: selectedCandidates,
             topFrames: framesList.slice(0, 15).map((f) => ({
               id: f.id,
               name: f.name,
               dimensions: f.dimensions || null,
-              hasAutoLayout: Boolean(f.hasAutoLayout),
+              hasAutoLayout: Boolean(f.hasAutoLayout || f.layout),
             })),
             prototypeConnections: protoList.slice(0, 30).map((p) => ({
-              sourceNodeName: p.sourceNodeName || p.sourceNodeId,
+              sourceNodeId: p.sourceNodeId || null,
+              sourceNodeName: p.sourceNodeName || p.sourceNodeId || null,
+              actionType: p.actionType || null,
               trigger: p.trigger || null,
-              navigation: p.navigation || null,
+              navigation: p.navigation || p.navigationType || null,
+              destinationId: p.destinationId || null,
               destinationName: p.destinationName || p.destinationId || null,
-              transitionType: p.transition?.type || null,
-              easing: p.transition?.easing || null,
-              duration: p.transition?.duration ?? null,
+              transitionType: p.transitionType || p.transition?.type || null,
+              easing: p.easing || p.transition?.easing || null,
+              duration: p.duration ?? p.transition?.duration ?? null,
             })),
           }
         )
@@ -340,7 +360,12 @@ function buildEvidenceLedger({
         addEvidence(
           isPluginUpload ? 'externally_supplied_visual_render' : 'verified_visual_render',
           isPluginUpload ? 'figma_plugin_upload_png' : 'figma_images_api',
-          `${inspectionResult.renderedImages.length} PNG screen snapshot(s) ${isPluginUpload ? 'exported by Figma plugin' : 'retrieved from Figma Images API'} (${screenLabels || 'screens'}).`
+          `${inspectionResult.renderedImages.length} PNG screen snapshot(s) ${isPluginUpload ? 'exported by Figma plugin' : 'retrieved from Figma Images API'} (${screenLabels || 'screens'}).`,
+          {
+            screenshotCount: inspectionResult.renderedImages.length,
+            renderedNodeIds: inspectionResult.renderedImages.map((img) => img.nodeId).filter(Boolean),
+            visualCoveragePartial: Boolean(summ.coverageTelemetry?.visualCoveragePartial),
+          }
         )
       }
     }
@@ -427,10 +452,47 @@ function buildEvidenceLedger({
  * strictly into one of four evidence-grounded states:
  * 'RELEVANT' | 'PARTIALLY_RELEVANT' | 'UNRELATED' | 'UNABLE_TO_DETERMINE'
  */
+const SCREEN_ALIAS_GROUPS = [
+  ['home', 'landing', 'start', 'main', 'dashboard', 'inicio', 'accueil'],
+  ['product listing', 'plp', 'catalog', 'catalogue', 'products', 'browse', 'shop', 'items', 'productos'],
+  ['product details', 'product detail', 'pdp', 'item detail', 'details', 'detalle', 'detalles'],
+  ['shopping cart', 'cart', 'bag', 'basket', 'trolley', 'carrito', 'panier'],
+  ['checkout', 'payment', 'pay', 'billing', 'pago', 'paiement'],
+  ['order confirmation', 'confirmation', 'order confirmed', 'confirmed', 'thank you', 'success', 'confirmacion'],
+  ['persona', 'user persona', 'empathy map', 'affinity', 'research'],
+  ['login', 'sign in', 'auth', 'signup', 'register', 'onboarding'],
+]
+
+function expandScreenAliases(screenName) {
+  const norm = String(screenName || '').toLowerCase().trim()
+  if (!norm) return []
+  const aliases = new Set([norm])
+  for (const group of SCREEN_ALIAS_GROUPS) {
+    const matchesGroup = group.some((term) => {
+      if (norm === term) return true
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      return new RegExp(`\\b${escaped}\\b`, 'i').test(norm)
+    })
+    if (matchesGroup) {
+      for (const term of group) aliases.add(term)
+    }
+  }
+  return Array.from(aliases)
+}
+
+function isGenericOrMultilingualName(name) {
+  const s = String(name || '').trim()
+  if (!s) return false
+  if (/^(frame|screen|page|view|artboard|ekran|pantalla|ecran)\s*#?\d*$/i.test(s)) return true
+  if (/[^\x00-\x7F]/.test(s)) return true
+  return false
+}
+
 function verifyAssignmentRelevance({
   assignmentTitle = '',
   assignmentDescription = '',
   assignmentRequirements = [],
+  criteria = [],
   sub = {},
   inspectionResult = null,
 }) {
@@ -440,8 +502,12 @@ function verifyAssignmentRelevance({
       relevanceStatus: 'UNABLE_TO_DETERMINE',
       status: 'unable_to_determine',
       isPotentiallyUnrelated: false,
+      needsSemanticCheck: false,
       matchedKeywords: [],
+      matchedScreens: [],
       missingExpectedDeliverables: [],
+      matchedEvidenceRefs: [],
+      rationale: 'Artifact could not be inspected; assignment relevance cannot be determined automatically.',
       reason: 'Artifact could not be inspected; assignment relevance cannot be determined automatically.',
     }
   }
@@ -451,18 +517,24 @@ function verifyAssignmentRelevance({
       relevanceStatus: 'UNABLE_TO_DETERMINE',
       status: 'unable_to_determine',
       isPotentiallyUnrelated: false,
+      needsSemanticCheck: false,
       matchedKeywords: [],
+      matchedScreens: [],
       missingExpectedDeliverables: [],
+      matchedEvidenceRefs: ['E1'],
+      rationale: 'Inspected artifact is empty; topic relevance cannot be verified until design content is added.',
       reason: 'Inspected artifact is empty; topic relevance cannot be verified until design content is added.',
     }
   }
 
   const reqText = Array.isArray(assignmentRequirements) ? assignmentRequirements.join(' ') : ''
-  const contextText = `${assignmentTitle} ${assignmentDescription} ${reqText}`.toLowerCase()
+  const critText = Array.isArray(criteria) ? criteria.map((c) => `${c?.name || ''} ${c?.description || ''}`).join(' ') : ''
+  const contextText = `${assignmentTitle} ${assignmentDescription} ${reqText} ${critText}`.toLowerCase()
   const stopWords = new Set([
     'with', 'from', 'that', 'this', 'your', 'into', 'have', 'using', 'design',
     'flow', 'figma', 'frame', 'screens', 'project', 'assignment', 'create',
     'clean', 'at', 'least', 'provide', 'view', 'edit', 'unit', 'between', 'applied',
+    'students', 'should', 'must', 'include', 'including', 'based',
   ])
   const keywords = Array.from(new Set(contextText.match(/[a-z]{4,}/g) || [])).filter((w) => !stopWords.has(w))
 
@@ -472,123 +544,165 @@ function verifyAssignmentRelevance({
   const isTemplate = Boolean(summ.isTemplateBoilerplate)
 
   const expectsUiScreens = /\b(screen|auto-layout|auto layout|prototype|smart-animate|wireframe|component|pixel|ui)\b/i.test(contextText)
+  const expectsResearchBoard = /\b(figjam|affinity|empathy|research board|sticky|brainstorm|journey map)\b/i.test(contextText)
   const hasUiScreens = (summ.totalFramesCount || 0) > 0 || (summ.meaningfulFramesCount || 0) > 0 || (summ.autoLayoutFrameCount || 0) > 0
   const hasPrototypeLinks = (summ.prototypeConnectionCount || 0) > 0
+  const hasStickies = (summ.nonEmptyStickyCount || 0) > 0 || (summ.shapesWithTextCount || 0) > 0
 
   const missingExpectedDeliverables = []
-  if (expectsUiScreens && !hasUiScreens) {
+  if (expectsUiScreens && !hasUiScreens && !expectsResearchBoard) {
     missingExpectedDeliverables.push('UI screen frames / Auto-Layout containers')
   }
   if (/\b(prototype|smart-animate|interactive)\b/i.test(contextText) && !hasPrototypeLinks) {
     missingExpectedDeliverables.push('Interactive prototype connections')
   }
 
+  const rawFrames = Array.isArray(inspectionResult.evidence?.frames) ? inspectionResult.evidence.frames : []
+  const rawNodes = Array.isArray(inspectionResult.evidence?.nodes) ? inspectionResult.evidence.nodes : []
+  const primaryCandidateNames = (summ.coverageTelemetry?.selectedScreenCandidates || []).map((c) => c.name || '')
+  const frameNames = [
+    ...primaryCandidateNames,
+    ...rawFrames.slice(0, 30).map((f) => f.name || ''),
+    ...rawNodes.filter((n) => n.type === 'FRAME' && Number(n.depth) <= 2).slice(0, 30).map((n) => n.name || ''),
+  ].filter(Boolean)
+
   const artifactCorpus = [
     docName,
     ...(summ.textSamples || []),
     ...(summ.stickySamples || []),
-    ...(inspectionResult.evidence?.frames || []).slice(0, 30).map((f) => f.name || ''),
-    ...(inspectionResult.evidence?.nodes || []).slice(0, 30).map((n) => n.name || ''),
+    ...frameNames,
+    ...rawNodes.slice(0, 30).map((n) => n.name || ''),
     sub.researchNotes || '',
     sub.userFlow || '',
+    sub.persona || '',
   ]
     .join(' ')
     .toLowerCase()
 
-  if (!artifactCorpus.trim() && missingExpectedDeliverables.length === 0) {
+  const hasVisualRenders = Array.isArray(inspectionResult.renderedImages) && inspectionResult.renderedImages.length > 0
+  const hasWrittenDocs = Boolean(sub.researchNotes?.trim() || sub.userFlow?.trim() || sub.persona?.trim())
+  const hasSubstantiveArtifactSignals = hasUiScreens || hasPrototypeLinks || hasStickies || hasVisualRenders || hasWrittenDocs
+
+  if (!artifactCorpus.trim() && !hasSubstantiveArtifactSignals) {
     return {
       relevanceStatus: 'UNABLE_TO_DETERMINE',
       status: 'unable_to_determine',
       isPotentiallyUnrelated: false,
+      needsSemanticCheck: true,
       matchedKeywords: [],
+      matchedScreens: [],
       missingExpectedDeliverables: [],
+      matchedEvidenceRefs: [],
+      rationale: 'Insufficient extracted text or node metadata to verify topic relevance automatically.',
       reason: 'Insufficient extracted text or node metadata to verify topic relevance automatically.',
     }
   }
 
   const matched = keywords.filter((kw) => artifactCorpus.includes(kw))
-  const titleWords = Array.from(
-    new Set((assignmentTitle || '').toLowerCase().match(/[a-z]{4,}/g) || [])
-  ).filter((w) => !stopWords.has(w))
-  const matchedTitleWords = titleWords.filter((w) => artifactCorpus.includes(w))
-
-  // Check named screens/deliverables (e.g., "Product Listing, Product Details, Shopping Cart and Order Confirmation")
   const namedScreens = extractNamedScreens(contextText)
-  const matchedScreens = namedScreens.filter((scr) => artifactCorpus.includes(scr.toLowerCase()))
+  const matchedScreens = namedScreens.filter((scr) => {
+    const aliases = expandScreenAliases(scr)
+    return frameNames.some((fn) => aliases.some((a) => fn.toLowerCase().includes(a))) || aliases.some((a) => artifactCorpus.includes(a))
+  })
 
   const overlapRatio = keywords.length > 0 ? matched.length / keywords.length : 1
   const severeArtifactKindMismatch =
     artifactKind === 'figjam' &&
     expectsUiScreens &&
+    !expectsResearchBoard &&
     !hasUiScreens &&
     !hasPrototypeLinks &&
     (isTemplate || (summ.nonEmptyStickyCount || 0) === 0)
 
-  if (severeArtifactKindMismatch || (matched.length === 0 && keywords.length >= 4 && missingExpectedDeliverables.length > 0)) {
+  // 1. Positive structural mismatch: template/boilerplate FigJam board submitted when UI design screens are required
+  if (severeArtifactKindMismatch) {
     const reasonParts = []
-    if (artifactKind === 'figjam' && isTemplate) {
+    if (isTemplate) {
       reasonParts.push(`Inspected FigJam board "${docName}" contains persona/template boilerplate`)
     } else {
-      reasonParts.push(`Inspected ${artifactKind === 'figjam' ? 'FigJam board' : 'Figma file'} "${docName}"`)
+      reasonParts.push(`Inspected FigJam board "${docName}"`)
     }
     if (missingExpectedDeliverables.length > 0) {
       reasonParts.push(`and is missing required ${missingExpectedDeliverables.join(' and ')}`)
-    } else {
-      reasonParts.push(`and shows zero keyword alignment with "${assignmentTitle || 'the assignment'}"`)
     }
     return {
       relevanceStatus: 'UNRELATED',
       status: 'unrelated',
       isPotentiallyUnrelated: true,
+      needsSemanticCheck: false,
       matchedKeywords: matched.slice(0, 6),
+      matchedScreens,
       overlapRatio: Number(overlapRatio.toFixed(2)),
       missingExpectedDeliverables,
+      matchedEvidenceRefs: ['E1'],
+      rationale: `${reasonParts.join(' ')}.`,
       reason: `${reasonParts.join(' ')}.`,
     }
   }
 
-  if (matched.length === 0 && matchedScreens.length === 0 && keywords.length >= 4) {
+  // 2. Strong positive alignment via primary screen names/aliases or keyword overlap
+  if (matchedScreens.length > 0 || matched.length >= 2 || (expectsResearchBoard && artifactKind === 'figjam' && hasStickies)) {
+    const partial = namedScreens.length > 0 && matchedScreens.length > 0 && matchedScreens.length < namedScreens.length && missingExpectedDeliverables.length > 0
     return {
-      relevanceStatus: 'UNRELATED',
-      status: 'unrelated',
-      isPotentiallyUnrelated: true,
-      matchedKeywords: [],
-      overlapRatio: 0,
+      relevanceStatus: partial ? 'PARTIALLY_RELEVANT' : 'RELEVANT',
+      status: partial ? 'partially_relevant' : 'relevant',
+      isPotentiallyUnrelated: false,
+      needsSemanticCheck: false,
+      matchedKeywords: matched.slice(0, 6),
+      matchedScreens,
+      overlapRatio: Number(overlapRatio.toFixed(2)),
       missingExpectedDeliverables,
-      reason: `Inspected artifact "${docName}" shows zero keyword alignment with assignment topic ("${assignmentTitle}"). Verify the correct project was submitted.`,
+      matchedEvidenceRefs: ['E1'],
+      rationale:
+        matchedScreens.length > 0
+          ? `Artifact aligns with assignment screens/aliases (${matchedScreens.join(', ')}).`
+          : `Artifact aligns with assignment topic signals (${matched.slice(0, 4).join(', ')}).`,
+      reason:
+        matchedScreens.length > 0
+          ? `Artifact aligns with assignment screens (${matchedScreens.join(', ')}).`
+          : `Artifact aligns with assignment requirements.`,
     }
   }
 
-  // Semantic relevance: matching domain screens, title terms, or sufficient topic alignment in a UI design file
-  // means the submission IS RELEVANT even if incomplete or low craft quality.
-  const hasStrongSemanticMatch =
-    matchedScreens.length >= 2 ||
-    matchedTitleWords.length >= 2 ||
-    (hasUiScreens && matched.length >= 3)
+  // 3. Zero English keyword overlap: keyword absence alone (even with substantive domain tokens)
+  // must NEVER independently establish UNRELATED; defer to bounded Gemini semantic assessment.
+  const hasGenericOrMultilingual =
+    frameNames.some((fn) => isGenericOrMultilingualName(fn)) ||
+    /[^\x00-\x7F]/.test(artifactCorpus)
+  const hasAssignmentTopic = Boolean(String(assignmentTitle || '').trim() || String(assignmentDescription || '').trim())
 
-  if (missingExpectedDeliverables.length > 0 || (!hasStrongSemanticMatch && keywords.length >= 4 && overlapRatio < 0.25)) {
+  if (matched.length === 1 || (hasSubstantiveArtifactSignals && (hasGenericOrMultilingual || missingExpectedDeliverables.length === 0))) {
     return {
-      relevanceStatus: 'PARTIALLY_RELEVANT',
-      status: 'partially_relevant',
+      relevanceStatus: hasGenericOrMultilingual && hasUiScreens ? 'RELEVANT' : 'PARTIALLY_RELEVANT',
+      status: hasGenericOrMultilingual && hasUiScreens ? 'relevant' : 'partially_relevant',
       isPotentiallyUnrelated: false,
+      needsSemanticCheck: true,
       matchedKeywords: matched.slice(0, 6),
+      matchedScreens,
       overlapRatio: Number(overlapRatio.toFixed(2)),
       missingExpectedDeliverables,
-      reason:
-        missingExpectedDeliverables.length > 0
-          ? `Artifact "${docName}" relates partially to the topic but is missing required ${missingExpectedDeliverables.join(' and ')}.`
-          : `Artifact "${docName}" shows limited domain alignment (${matched.length}/${keywords.length} keywords) with "${assignmentTitle}".`,
+      matchedEvidenceRefs: ['E1'],
+      rationale: hasGenericOrMultilingual
+        ? 'Artifact uses generic or non-English screen naming with valid structural signals; semantic review preserves relevance.'
+        : 'Limited keyword overlap detected; structural artifact signals present without positive mismatch evidence.',
+      reason: hasGenericOrMultilingual
+        ? 'Valid structural design detected with generic or multilingual naming.'
+        : 'Partial structural alignment detected; semantic check recommended.',
     }
   }
 
   return {
-    relevanceStatus: 'RELEVANT',
-    status: 'relevant',
+    relevanceStatus: 'UNABLE_TO_DETERMINE',
+    status: 'unable_to_determine',
     isPotentiallyUnrelated: false,
-    matchedKeywords: Array.from(new Set([...matchedScreens, ...matched])).slice(0, 8),
+    needsSemanticCheck: hasAssignmentTopic,
+    matchedKeywords: matched.slice(0, 6),
+    matchedScreens,
     overlapRatio: Number(overlapRatio.toFixed(2)),
-    missingExpectedDeliverables: [],
-    reason: null,
+    missingExpectedDeliverables,
+    matchedEvidenceRefs: hasSubstantiveArtifactSignals ? ['E1'] : [],
+    rationale: 'Insufficient semantic alignment evidence from structural rules alone; deferring to bounded semantic evaluation.',
+    reason: 'Semantic relevance could not be confirmed from structural keywords alone.',
   }
 }
 
@@ -601,6 +715,7 @@ function prepareBaselineHeuristicDraft({
   assignmentTotalMarks = 100,
   inspectionResult = null,
   fallbackReason = null,
+  scoringPrecision = 'integer',
 }) {
   const criteriaList = Array.isArray(criteria) ? criteria : []
   const sub = submission || {}
@@ -665,6 +780,7 @@ function prepareBaselineHeuristicDraft({
     criteria: criteriaList,
     performanceRatios,
     assignmentTotalMarks,
+    scoringPrecision,
   })
 
   const missingWithFallback = [...ledgerInfo.missingEvidence]
@@ -720,6 +836,7 @@ async function prepareEvaluationDraft({
   allowFallback = false,
   mode = null,
   appealContext = null,
+  scoringPrecision = 'integer',
 }) {
   const criteriaList = Array.isArray(criteria) ? criteria : []
   const sub = submission || {}
@@ -765,6 +882,7 @@ async function prepareEvaluationDraft({
     assignmentTitle,
     assignmentDescription,
     assignmentRequirements,
+    criteria: criteriaList,
     sub,
     inspectionResult,
   })
@@ -806,6 +924,13 @@ async function prepareEvaluationDraft({
   })
 
   // Stage 6: Gemini qualitative & multimodal analysis
+  const preDeliverables = assessMandatoryDeliverables({
+    assignmentTitle,
+    assignmentDescription,
+    assignmentRequirements,
+    criteria: criteriaList,
+    inspectionResult,
+  })
   const { parts: mediaParts, imageTelemetry } = buildMediaParts(inspectionResult, screenshots)
   const evaluator = geminiService || geminiEvaluator
   const geminiResult = await evaluator.evaluateWithGemini({
@@ -824,6 +949,17 @@ async function prepareEvaluationDraft({
       systemLimitations: ledgerInfo.systemLimitations,
       relevanceAssessment,
       criterionMappings,
+      mandatoryDeliverables: preDeliverables.items,
+      prototypeGraph: preDeliverables.prototypeGraph
+        ? {
+            staticConfigOnly: true,
+            runtimeVerified: false,
+            screenCount: preDeliverables.prototypeGraph.screenNodes.length,
+            edgeCount: preDeliverables.prototypeGraph.edges.length,
+            unreachableScreenIds: preDeliverables.prototypeGraph.unreachableScreenIds,
+            backActionsCount: preDeliverables.prototypeGraph.backActions.length,
+          }
+        : null,
     },
     mediaParts,
     appealContext,
@@ -851,6 +987,26 @@ async function prepareEvaluationDraft({
   // Stage 7: Deterministic Server-Side Validation + rubricScorer Aggregation
   const geminiData = geminiResult.data
 
+  // Validate optional AI semantic relevance only when structural rules requested semantic verification
+  const aiRelevanceStatus = String(geminiData?.relevanceAssessment?.status || '').toUpperCase().trim()
+  const validAiRelevance = ['RELEVANT', 'PARTIALLY_RELEVANT', 'UNRELATED', 'UNABLE_TO_DETERMINE'].includes(aiRelevanceStatus)
+  if (relevanceAssessment.needsSemanticCheck && validAiRelevance) {
+    const canAcceptAiUnrelated =
+      aiRelevanceStatus === 'UNRELATED' &&
+      inspectionResult?.ok &&
+      inspectionState !== ARTIFACT_INSPECTION_STATES.VERIFIED_EMPTY &&
+      (relevanceAssessment.matchedScreens?.length || 0) === 0
+    if (aiRelevanceStatus !== 'UNRELATED' || canAcceptAiUnrelated) {
+      relevanceAssessment.relevanceStatus = aiRelevanceStatus
+      relevanceAssessment.status = aiRelevanceStatus.toLowerCase()
+      relevanceAssessment.isPotentiallyUnrelated = aiRelevanceStatus === 'UNRELATED'
+      if (geminiData.relevanceAssessment.rationale) {
+        relevanceAssessment.rationale = String(geminiData.relevanceAssessment.rationale).slice(0, 300)
+        relevanceAssessment.reason = relevanceAssessment.rationale
+      }
+    }
+  }
+
   const performanceRatios = criteriaList.map((c, index) => {
     const mapping = criterionMappings[index]
     const rubricNameLower = (c.name || '').trim().toLowerCase()
@@ -870,6 +1026,15 @@ async function prepareEvaluationDraft({
 
     const rawRefs = Array.isArray(matched?.evidenceRefs) ? matched.evidenceRefs : []
     const validRefs = rawRefs.filter((r) => allowedEvidenceRefs.has(r))
+    const groundingCheck = validateCriterionEvidenceGrounding({
+      criterion: c,
+      matched,
+      mapping,
+      validRefs,
+      inspectionResult,
+      screenshots,
+      hasWrittenDocs,
+    })
 
     // Enforce deterministic evidence boundaries (never let Gemini award unbacked marks!)
     if (!mapping.assessable) {
@@ -925,18 +1090,42 @@ async function prepareEvaluationDraft({
       ratio = 0
       status = 'MISSING'
       notes = `[Relevance Warning: ${relevanceAssessment.reason || 'Submitted artifact is unrelated to the required design deliverables.'}] Required UI design, layout, or prototype deliverables are demonstrably absent.`
-    } else if (relevanceAssessment.relevanceStatus === 'UNRELATED' && !hasWrittenDocs) {
-      assessable = true
-      ratio = 0
-      status = 'MISSING'
-      notes = `[Relevance Warning: ${relevanceAssessment.reason || 'Submitted artifact does not address the assignment requirements.'}]`
     } else if (relevanceAssessment.relevanceStatus === 'UNRELATED') {
-      notes = `[Relevance Warning: ${relevanceAssessment.reason}] ${notes}`.trim()
+      // Zero assignment-specific criteria when required deliverables are absent;
+      // independently assessable craft criteria follow their actual rubric descriptors (no arbitrary 0.2 cap).
+      const requiresAssignmentDomain = /\b(workflow|functional|topic|research|user|execution|requirement|persona|journey)\b/i.test(
+        `${c.name || ''} ${c.description || ''}`
+      )
+      if (requiresAssignmentDomain || validRefs.length === 0) {
+        ratio = 0
+        status = 'MISSING'
+      }
+      notes = `[Relevance Warning: ${relevanceAssessment.reason || 'Submitted artifact does not address the assignment requirements.'}] ${notes}`.trim()
     } else if (!mapping.requiresVisualArtifact && !hasWrittenDocs) {
       // Written documentation criterion with zero written artifacts -> cannot earn positive marks from empty notes
       ratio = 0
       status = 'MISSING'
       notes = 'Required written research/documentation artifacts (researchNotes, persona, userFlow) were not submitted.'
+    }
+
+    if (assessable && groundingCheck.contradictedClaims.length > 0) {
+      const isPureStructuralCriterion = /^(auto[\s-]*layout|component|prototype|navigation)/i.test(String(c.name || '').trim())
+      if (isPureStructuralCriterion || !groundingCheck.hasIndependentCriterionSupport) {
+        if (isPureStructuralCriterion || validRefs.length > 0) {
+          ratio = 0
+          status = 'MISSING'
+        } else {
+          assessable = false
+          ratio = null
+          status = 'INSUFFICIENT_EVIDENCE'
+        }
+      }
+      notes = `${notes} [Contradicted Claim: ${groundingCheck.contradictedClaims[0]}]`.trim()
+    } else if (assessable && validRefs.length === 0 && ratio > 0 && groundingCheck.unsupportedClaims.length > 0) {
+      notes = `${notes} [Requires Facilitator Verification: ${groundingCheck.unsupportedClaims[0]}]`.trim()
+    }
+    if (groundingCheck.limitations.length > 0) {
+      notes = `${notes} (${groundingCheck.limitations[0]})`.trim()
     }
 
     return {
@@ -945,6 +1134,7 @@ async function prepareEvaluationDraft({
       status,
       notes,
       evidenceRefs: assessable ? validRefs : [],
+      evidenceGrounding: groundingCheck,
       confidence: assessable ? (matched?.confidence || 'MEDIUM') : 'ABSTAIN',
       requiredEvidence:
         mapping.requiredEvidenceType === 'visual_artifact'
@@ -969,6 +1159,7 @@ async function prepareEvaluationDraft({
     criteria: criteriaList,
     performanceRatios,
     assignmentTotalMarks,
+    scoringPrecision,
   })
 
   const criteriaResults = scoreResult.criteriaResults.map((cr, idx) => {
@@ -1100,6 +1291,14 @@ async function prepareEvaluationDraft({
     qualityAssessment,
     mandatoryDeliverables,
     screenshotCoverage: imageTelemetry,
+    structuredFeedback: {
+      verifiedStrengths: strengths,
+      evidenceSupportedDeficiencies: criterionObservations.flatMap((c) => (Array.isArray(c.missing) ? c.missing : [])),
+      actionableImprovements: Array.isArray(geminiData.improvements) ? geminiData.improvements : [],
+      missingMandatoryRequirements: Array.from(missingSet),
+      inspectionLimitations: ledgerInfo.systemLimitations,
+      itemsRequiringFacilitatorReview: verificationActions,
+    },
     relevanceAssessment: {
       relevanceStatus: relevanceAssessment.relevanceStatus,
       reason: relevanceAssessment.reason || null,
@@ -1129,21 +1328,175 @@ async function prepareEvaluationDraft({
   }
 }
 
+function validateCriterionEvidenceGrounding({
+  criterion = {},
+  matched = {},
+  mapping = {},
+  validRefs = [],
+  inspectionResult = null,
+  screenshots = [],
+  hasWrittenDocs = false,
+}) {
+  const summ = inspectionResult?.evidence?.summary || {}
+  const renderedImages = Array.isArray(inspectionResult?.renderedImages) ? inspectionResult.renderedImages : []
+  const hasVisualRenders = renderedImages.length > 0 || screenshots.length > 0
+  const protos =
+    Array.isArray(inspectionResult?.evidence?.prototypeConnections) && inspectionResult.evidence.prototypeConnections.length > 0
+      ? inspectionResult.evidence.prototypeConnections
+      : Array.isArray(summ.prototypeSamples)
+      ? summ.prototypeSamples
+      : []
+
+  const claimText = [
+    criterion.name || '',
+    criterion.description || '',
+    matched.notes || '',
+    ...(Array.isArray(matched.observations) ? matched.observations : []),
+  ]
+    .join(' ')
+    .toLowerCase()
+
+  const unsupportedClaims = []
+  const contradictedClaims = []
+  const limitations = []
+
+  const isTruncated = Boolean(summ.truncated || summ.coverageTelemetry?.truncated)
+  const knownAutoLayoutCount = Number.isFinite(Number(summ.autoLayoutFrameCount))
+    ? Number(summ.autoLayoutFrameCount)
+    : Number.isFinite(Number(summ.layoutSummary?.autoLayoutFrameCount))
+    ? Number(summ.layoutSummary.autoLayoutFrameCount)
+    : null
+  const knownComponentCount =
+    Number.isFinite(Number(summ.totalComponentsCount)) || Number.isFinite(Number(summ.totalInstancesCount))
+      ? (Number(summ.totalComponentsCount) || 0) + (Number(summ.totalInstancesCount) || 0)
+      : null
+  const knownPrototypeCount = Number.isFinite(Number(summ.prototypeConnectionCount))
+    ? Number(summ.prototypeConnectionCount)
+    : protos.length > 0
+    ? protos.length
+    : null
+
+  const hasAutoLayoutEvidence = (knownAutoLayoutCount || 0) > 0
+  const hasComponentEvidence = (knownComponentCount || 0) > 0
+  const hasTypographyEvidence =
+    (Array.isArray(summ.typography) && summ.typography.length > 0) ||
+    (summ.typographySummary?.uniqueStylesCount || 0) > 0 ||
+    hasVisualRenders
+  const hasPrototypeEvidence = (knownPrototypeCount || 0) > 0 || protos.length > 0
+  const hasMotionEvidence = protos.some((p) => Boolean(p?.transitionType || p?.transition?.type || p?.easing || p?.duration))
+  const hasResearchEvidence = hasWrittenDocs || (summ.nonEmptyStickyCount || 0) > 0 || (summ.shapesWithTextCount || 0) > 0
+  const hasVisualEvidence = hasVisualRenders || (Array.isArray(summ.colors) && summ.colors.length > 0) || hasAutoLayoutEvidence
+  const hasIndependentCriterionSupport =
+    hasVisualRenders ||
+    hasTypographyEvidence ||
+    hasResearchEvidence ||
+    (Array.isArray(summ.colors) && summ.colors.length > 0)
+
+  if (/\b(auto[\s-]*layout|padding|itemspacing)\b/i.test(claimText) && !hasAutoLayoutEvidence) {
+    if (knownAutoLayoutCount === 0 && !isTruncated && /\b(uses|has|well[\s-]*structured|consistent|applied)\s+auto[\s-]*layout\b/i.test(claimText)) {
+      contradictedClaims.push('Claimed auto-layout usage, but 0 auto-layout frames were detected in complete artifact metadata.')
+    } else {
+      unsupportedClaims.push('Auto-layout claim lacks verified auto-layout frame metadata.')
+    }
+  }
+
+  if (/\b(reusable\s+component|component\s+library|component\s+instance|design\s+system)\b/i.test(claimText) && !hasComponentEvidence && !hasVisualRenders) {
+    if (knownComponentCount === 0 && !isTruncated) {
+      contradictedClaims.push('Claimed component reuse, but 0 components or instances were detected in complete structural metadata.')
+    } else {
+      unsupportedClaims.push('Component reuse claim lacks structural component metadata or visual verification.')
+    }
+  }
+
+  if (/\b(typography|typeface|font\s+hierarchy|letter[\s-]*spacing)\b/i.test(claimText) && !hasTypographyEvidence) {
+    unsupportedClaims.push('Typography claim lacks text-style metadata or visual screenshot evidence.')
+  }
+
+  if (/\b(prototype\s+navigation|wired\s+screens|interactive\s+flow)\b/i.test(claimText) && !hasPrototypeEvidence) {
+    if (knownPrototypeCount === 0 && !isTruncated) {
+      contradictedClaims.push('Claimed interactive prototype navigation, but 0 prototype connections were detected in complete metadata.')
+    } else {
+      unsupportedClaims.push('Prototype navigation claim lacks verified reaction metadata.')
+    }
+  }
+
+  if (/\b(verified\s+runtime|tested\s+playback|runs\s+smoothly\s+at\s+runtime)\b/i.test(claimText)) {
+    limitations.push('Static prototype graph metadata does not verify runtime playback behaviour.')
+  }
+
+  if (/\b(smart[\s-]*animate|motion\s+easing|transition\s+duration)\b/i.test(claimText) && !hasMotionEvidence) {
+    unsupportedClaims.push('Motion/easing claim lacks verified transition metadata.')
+  }
+
+  if (/\b(user\s+research|interview|persona|affinity)\b/i.test(claimText) && !mapping.requiresVisualArtifact && !hasResearchEvidence) {
+    unsupportedClaims.push('Research claim lacks written documentation or FigJam sticky-note evidence.')
+  }
+
+  if (/\b(visual\s+hierarchy|color\s+contrast|visual\s+polish|aesthetics)\b/i.test(claimText) && !hasVisualEvidence) {
+    unsupportedClaims.push('Visual quality claim lacks rendered screenshots or style metadata.')
+  }
+
+  const grounded = validRefs.length > 0 && contradictedClaims.length === 0 && unsupportedClaims.length === 0
+  return {
+    grounded,
+    hasVisualEvidence,
+    hasIndependentCriterionSupport,
+    validRefs,
+    unsupportedClaims,
+    contradictedClaims,
+    limitations,
+  }
+}
+
 function extractNamedScreens(text = '') {
   if (!text || typeof text !== 'string') return []
   const screens = []
-  // Match em-dash or colon lists like: "four mobile application screens — Product Listing, Product Details, Shopping Cart and Order Confirmation —"
-  const listMatch = /(?:screens?|pages?|views?)\s*(?:—|--|:|-)\s*([^—.\n;]+)/i.exec(text)
-  if (listMatch && listMatch[1]) {
-    const rawParts = listMatch[1].split(/,|\band\b/i)
-    for (const part of rawParts) {
-      const cleaned = part.trim().replace(/^[-–—:\s]+|[-–—:\s]+$/g, '')
-      if (cleaned && cleaned.length >= 3 && cleaned.length <= 50) {
-        screens.push(cleaned)
+  // Match em-dash, colon, or parens lists like: "screens — Product Listing, Product Details, Shopping Cart and Order Confirmation"
+  const listRegex = /(?:screens?|pages?|views?)\s*(?:—|--|:|-|\()\s*([^—.\n;)]+)/gi
+  let match
+  while ((match = listRegex.exec(text)) !== null) {
+    if (match[1]) {
+      const rawParts = match[1].split(/,|\band\b/i)
+      for (const part of rawParts) {
+        const cleaned = part.trim().replace(/^[-–—:*•\s]+|[-–—:\s]+$/g, '')
+        if (cleaned && cleaned.length >= 3 && cleaned.length <= 50 && !/\b(required|optional|mobile|flow)\b/i.test(cleaned)) {
+          screens.push(cleaned)
+        }
       }
     }
   }
   return Array.from(new Set(screens))
+}
+
+function extractAssignmentRequirements(assignmentTitle = '', assignmentDescription = '', assignmentRequirements = [], criteria = []) {
+  const reqArray = Array.isArray(assignmentRequirements) ? assignmentRequirements : []
+  const combinedLines = [
+    ...reqArray.map((r) => String(r || '')),
+    ...String(assignmentDescription || '').split(/\r?\n|;/),
+  ]
+  const parsed = []
+  let seq = 1
+  for (const rawLine of combinedLines) {
+    const trimmed = rawLine.trim().replace(/^[-*•\d.)#\s]+/, '').trim()
+    if (!trimmed || trimmed.length < 4) continue
+    const optional = /\b(optional|bonus|nice to have|if applicable|stretch goal)\b/i.test(trimmed)
+    let category = 'uncertain'
+    if (/\b(screen|page|view|wireframe)\b/i.test(trimmed)) category = 'screen'
+    else if (/\b(prototype|navigation|forward|backward|flow|smart[\s-]*animate)\b/i.test(trimmed)) category = 'navigation'
+    else if (/\b(auto[\s-]*layout|spacing|padding|component|grid|typography|hierarchy)\b/i.test(trimmed)) category = 'quality_or_layout'
+    else if (/\b(research|persona|user flow|interview|sticky|figjam|notes|documentation)\b/i.test(trimmed)) category = 'documentation'
+    parsed.push({
+      requirementId: `REQ-${seq++}`,
+      originalText: trimmed,
+      optional,
+      category,
+      uncertain: category === 'uncertain',
+    })
+  }
+  return {
+    namedScreens: extractNamedScreens(`${assignmentTitle} ${assignmentDescription} ${reqArray.join(' ')} ${criteria.map((c) => c?.description || '').join(' ')}`),
+    parsedRequirements: parsed,
+  }
 }
 
 function parseExpectedScreenCount(text = '') {
@@ -1156,10 +1509,106 @@ function parseExpectedScreenCount(text = '') {
   return null
 }
 
+function detectScreenPresence(screenName, inspectionResult, graphAnalysis) {
+  const summ = inspectionResult?.evidence?.summary || {}
+  const rawNodes = Array.isArray(inspectionResult?.evidence?.nodes) ? inspectionResult.evidence.nodes : []
+  const explicitFrames = Array.isArray(inspectionResult?.evidence?.frames) ? inspectionResult.evidence.frames : []
+  const selectedCandidates = Array.isArray(summ.coverageTelemetry?.selectedScreenCandidates)
+    ? summ.coverageTelemetry.selectedScreenCandidates
+    : []
+  const renderedImages = Array.isArray(inspectionResult?.renderedImages) ? inspectionResult.renderedImages : []
+
+  // Collect ONLY structural primary screens (exclude buttons, product cards, text layers, components, empty placeholders)
+  const screenMap = new Map()
+  const addScreenRecord = (id, name, dimensions, childCount) => {
+    if (!id && !name) return
+    const w = Number(dimensions?.width || 0)
+    const h = Number(dimensions?.height || 0)
+    if (w > 0 && h > 0 && w < 200 && h < 200) return
+    const key = String(id || name)
+    if (!screenMap.has(key)) {
+      screenMap.set(key, { id: id ? String(id) : null, name: String(name || ''), childCount: childCount ?? null })
+    }
+  }
+
+  for (const s of selectedCandidates) addScreenRecord(s.id, s.name, s.dimensions, s.childCount)
+  for (const f of explicitFrames) addScreenRecord(f.id, f.name, f.dimensions, f.childCount)
+  for (const n of rawNodes) {
+    if (n && n.type === 'FRAME' && Number(n.depth) <= 2) {
+      addScreenRecord(n.id, n.name, n.dimensions, n.childCount)
+    }
+  }
+
+  const primaryScreens = Array.from(screenMap.values())
+  const aliases = expandScreenAliases(screenName)
+
+  const matchedScreens = primaryScreens.filter((scr) => {
+    const lower = scr.name.toLowerCase()
+    return aliases.some((a) => lower.includes(a))
+  })
+
+  // Also check rendered screenshots nodeName
+  const matchedRenders = renderedImages.filter((img) => {
+    const lower = String(img.nodeName || '').toLowerCase()
+    return aliases.some((a) => lower.includes(a))
+  })
+
+  // Also check prototype destinations targeting a primary screen
+  const matchedDestinations = (graphAnalysis?.edges || []).filter((e) => {
+    const lower = String(e.toScreenName || '').toLowerCase()
+    return e.toScreenId && aliases.some((a) => lower.includes(a))
+  })
+
+  if (matchedScreens.length > 0 || matchedRenders.length > 0 || matchedDestinations.length > 0) {
+    const nodeIds = Array.from(
+      new Set([
+        ...matchedScreens.map((s) => s.id).filter(Boolean),
+        ...matchedRenders.map((r) => r.nodeId).filter(Boolean),
+        ...matchedDestinations.map((d) => d.toScreenId).filter(Boolean),
+      ])
+    )
+    return {
+      status: 'PRESENT',
+      matchedNodeIds: nodeIds,
+      matchedEvidenceRefs: ['E1', ...(matchedRenders.length > 0 ? ['E2'] : [])],
+      confidence: 'HIGH',
+      rationale: `Primary screen or destination matching "${screenName}" detected (${matchedScreens.map((s) => s.name).join(', ') || matchedDestinations[0]?.toScreenName || 'rendered screen'}).`,
+      limitations: [],
+    }
+  }
+
+  // Handle generic/multilingual screen naming or truncated evidence -> never falsely mark MISSING
+  const hasGenericOrMultilingualScreens = primaryScreens.some((s) => isGenericOrMultilingualName(s.name))
+  const isTruncated = Boolean(summ.truncated || summ.coverageTelemetry?.truncated || summ.coverageTelemetry?.visualCoveragePartial)
+
+  if (isTruncated || hasGenericOrMultilingualScreens) {
+    return {
+      status: 'UNVERIFIED',
+      matchedNodeIds: [],
+      matchedEvidenceRefs: [],
+      confidence: 'LOW',
+      rationale: isTruncated
+        ? `Screen "${screenName}" was not confirmed because extracted artifact coverage is truncated/partial.`
+        : `Artifact uses generic or non-English screen titles (${primaryScreens.slice(0, 3).map((s) => s.name).join(', ')}); exact screen "${screenName}" requires visual or semantic verification.`,
+      limitations: [isTruncated ? 'Evidence traversal was truncated; absence cannot be established.' : 'Generic or non-English screen naming.'],
+    }
+  }
+
+  return {
+    status: 'MISSING',
+    matchedNodeIds: [],
+    matchedEvidenceRefs: [],
+    confidence: 'HIGH',
+    rationale: `No primary screen frame, destination, or screenshot matching "${screenName}" was found in complete structural inspection.`,
+    limitations: [],
+  }
+}
+
 function assessMandatoryDeliverables({
   assignmentTitle = '',
   assignmentDescription = '',
   assignmentRequirements = [],
+  criteria = [],
   inspectionResult = null,
   criterionObservations = [],
   missingRequirements = [],
@@ -1170,99 +1619,165 @@ function assessMandatoryDeliverables({
 
   if (!inspectionResult || !inspectionResult.ok) {
     items.push({
+      requirementId: 'DELIV-ARTIFACT',
+      requirementText: 'Primary Design Artifact',
       name: 'Primary Design Artifact',
       status: 'UNVERIFIED',
+      matchedEvidenceRefs: [],
+      matchedNodeIds: [],
+      rationale: inspectionResult?.error || 'Artifact inspection unavailable',
       evidence: inspectionResult?.error || 'Artifact inspection unavailable',
+      limitations: ['Automated inspection did not succeed.'],
+      confidence: 'ABSTAIN',
     })
-    return { items, hasMissing: false, hasPartial: false, hasUnverified: true }
+    return { items, hasMissing: false, hasPartial: false, hasUnverified: true, prototypeGraph: null }
   }
 
   const summ = inspectionResult.evidence?.summary || {}
   const frames = Array.isArray(inspectionResult.evidence?.frames) ? inspectionResult.evidence.frames : []
-  const protos = Array.isArray(inspectionResult.evidence?.prototypeConnections)
-    ? inspectionResult.evidence.prototypeConnections
-    : []
-  const corpus = [
-    inspectionResult.metadata?.documentName || '',
-    ...frames.map((f) => f.name || ''),
-    ...(inspectionResult.evidence?.nodes || []).slice(0, 60).map((n) => n.name || ''),
-    ...(summ.textSamples || []),
-  ]
-    .join(' ')
-    .toLowerCase()
+  const protos =
+    Array.isArray(inspectionResult.evidence?.prototypeConnections) && inspectionResult.evidence.prototypeConnections.length > 0
+      ? inspectionResult.evidence.prototypeConnections
+      : Array.isArray(summ.prototypeSamples)
+      ? summ.prototypeSamples
+      : []
+  const graphAnalysis = analyzePrototypeGraph(inspectionResult)
+  const { namedScreens, parsedRequirements } = extractAssignmentRequirements(
+    assignmentTitle,
+    assignmentDescription,
+    assignmentRequirements,
+    criteria
+  )
 
-  // 1. Named mandatory screens (e.g., Product Listing, Product Details, Shopping Cart, Order Confirmation)
-  const namedScreens = extractNamedScreens(contextText)
+  let reqIdx = 1
+  const nextReqId = () => `DELIV-${reqIdx++}`
+
+  // 1. Named mandatory screens (evidence-supported screen detection, excluding button/text false positives)
   if (namedScreens.length > 0) {
+    const matchedIdsForProto = []
     for (const screenName of namedScreens) {
-      const foundInFrames = frames.some((f) => (f.name || '').toLowerCase().includes(screenName.toLowerCase()))
-      const foundInCorpus = corpus.includes(screenName.toLowerCase())
+      const detection = detectScreenPresence(screenName, inspectionResult, graphAnalysis)
+      matchedIdsForProto.push(...detection.matchedNodeIds)
       items.push({
+        requirementId: nextReqId(),
+        requirementText: `Required screen: ${screenName}`,
         name: `Screen: ${screenName}`,
-        status: foundInFrames || foundInCorpus ? 'PRESENT' : 'MISSING',
-        evidence: foundInFrames
-          ? `Top-level frame matching "${screenName}" detected.`
-          : foundInCorpus
-          ? `Content matching "${screenName}" detected.`
-          : `Required screen "${screenName}" was not found in extracted frames or text.`,
+        status: detection.status,
+        matchedEvidenceRefs: detection.matchedEvidenceRefs,
+        matchedNodeIds: detection.matchedNodeIds,
+        rationale: detection.rationale,
+        evidence: detection.rationale,
+        limitations: detection.limitations,
+        confidence: detection.confidence,
       })
     }
+    graphAnalysis._requiredScreenIds = Array.from(new Set(matchedIdsForProto))
   } else {
     const expectedCount = parseExpectedScreenCount(contextText)
     if (expectedCount) {
-      const actualFrames = Math.max(frames.length, summ.meaningfulFramesCount || 0)
+      const actualFrames = Math.max(
+        graphAnalysis.screenNodes.length,
+        frames.length,
+        summ.meaningfulFramesCount || 0
+      )
+      const isTruncated = Boolean(summ.truncated || summ.coverageTelemetry?.truncated)
+      const status =
+        actualFrames >= expectedCount ? 'PRESENT' : isTruncated ? 'UNVERIFIED' : actualFrames > 0 ? 'PARTIAL' : 'MISSING'
       items.push({
+        requirementId: nextReqId(),
+        requirementText: `${expectedCount} primary screens required`,
         name: `Primary Screens (${expectedCount} required)`,
-        status: actualFrames >= expectedCount ? 'PRESENT' : actualFrames > 0 ? 'PARTIAL' : 'MISSING',
+        status,
+        matchedEvidenceRefs: actualFrames > 0 ? ['E1'] : [],
+        matchedNodeIds: graphAnalysis.screenNodes.map((s) => s.id),
+        rationale: `${actualFrames} primary screen frame(s) detected against ${expectedCount} required.`,
         evidence: `${actualFrames} frame(s) detected against ${expectedCount} required.`,
+        limitations: isTruncated && actualFrames < expectedCount ? ['Traversal truncated; remaining screens unverified.'] : [],
+        confidence: status === 'UNVERIFIED' ? 'LOW' : 'HIGH',
       })
     }
   }
 
-  // 2. Interactive Prototype & Bidirectional Navigation
-  if (/\b(interactive prototype|prototype connections|forward and backward|navigation)\b/i.test(contextText)) {
-    const protoCount = Math.max(protos.length, summ.prototypeConnectionCount || 0)
+  // 2. Interactive Prototype & Bidirectional Navigation (graph-based verification)
+  const navExplicitlyRequired = /\b(interactive prototype|prototype connections|forward and backward|navigation|wire.*screen)\b/i.test(
+    contextText
+  )
+  const navOptional = parsedRequirements.some((r) => r.category === 'navigation' && r.optional)
+  if (navExplicitlyRequired && !navOptional) {
+    const requireBackward = /\b(backward navigation|bidirectional|back button|back action|return to)\b/i.test(contextText)
+    const graphResult = graphAnalysis.verifyWorkflow({
+      requiredScreenIds: graphAnalysis._requiredScreenIds || [],
+      requireBackwardNavigation: requireBackward,
+    })
+
     const missingNavText = [
       ...(missingRequirements || []),
       ...criterionObservations.flatMap((c) => (Array.isArray(c.missing) ? c.missing : [])),
     ].join(' ')
-    const flagsIncompleteNav =
+    const aiFlagsIncompleteNav =
       /\b(backward navigation|bidirectional|missing.*navigation|unwired|only \d+ prototype|order confirmation.*not wired|incomplete.*navigation)\b/i.test(
         missingNavText
       )
 
-    let navStatus = 'MISSING'
-    if (protoCount > 0) {
-      navStatus = flagsIncompleteNav ? 'PARTIAL' : 'PRESENT'
-    }
+    let navStatus = graphResult.status
+    if (navStatus === 'PRESENT' && aiFlagsIncompleteNav) navStatus = 'PARTIAL'
+
     items.push({
+      requirementId: nextReqId(),
+      requirementText: requireBackward ? 'Interactive prototype with forward and backward navigation' : 'Interactive prototype navigation',
       name: 'Interactive Prototype & Navigation',
       status: navStatus,
-      evidence: `${protoCount} prototype connection(s) detected${flagsIncompleteNav ? '; mandatory navigation paths flagged incomplete.' : '.'}`,
+      matchedEvidenceRefs: graphAnalysis.hasPrototypeData ? ['E1'] : [],
+      matchedNodeIds: graphAnalysis.edges.map((e) => e.sourceNodeId).filter(Boolean).slice(0, 12),
+      rationale: graphResult.summary,
+      evidence: graphResult.summary,
+      limitations: [
+        ...(graphAnalysis.truncated ? ['Prototype connections truncated; missing edges may exist beyond limit.'] : []),
+        'Graph metadata verifies static configuration only, not runtime playback.',
+      ],
+      confidence: graphAnalysis.truncated ? 'LOW' : 'HIGH',
     })
   }
 
-  // 3. Smart Animate / Motion Easing (when explicitly required)
+  // 3. Smart Animate / Motion Easing (when explicitly required and non-optional)
   if (/\bsmart[\s-]*animate\b/i.test(contextText) && protos.length > 0) {
     const hasSmartAnimate = protos.some(
-      (p) => p?.transition?.type && /smart_animate|smart animate/i.test(String(p.transition.type))
+      (p) =>
+        /smart_animate|smart animate/i.test(String(p?.transitionType || p?.transition?.type || ''))
     )
     items.push({
+      requirementId: nextReqId(),
+      requirementText: 'Smart Animate transitions',
       name: 'Smart Animate Transitions',
-      status: hasSmartAnimate ? 'PRESENT' : 'PARTIAL',
+      status: hasSmartAnimate ? 'PRESENT' : graphAnalysis.truncated ? 'UNVERIFIED' : 'PARTIAL',
+      matchedEvidenceRefs: hasSmartAnimate ? ['E1'] : [],
+      matchedNodeIds: [],
+      rationale: hasSmartAnimate
+        ? 'Smart Animate transition detected in prototype connections.'
+        : 'Prototype connections present, but Smart Animate transition type was not detected.',
       evidence: hasSmartAnimate
         ? 'Smart Animate transition detected in prototype connections.'
         : 'Prototype connections present, but Smart Animate transition type was not detected.',
+      limitations: [],
+      confidence: 'HIGH',
     })
   }
 
-  // 4. Auto-Layout & Components (when explicitly required)
-  if (/\bauto[\s-]*layout\b/i.test(contextText)) {
+  // 4. Auto-Layout & Components (when explicitly required and non-optional)
+  const autoLayoutOptional = /\boptional[^.\n]*auto[\s-]*layout\b/i.test(contextText)
+  if (/\bauto[\s-]*layout\b/i.test(contextText) && !autoLayoutOptional) {
     const autoCount = summ.autoLayoutFrameCount || 0
     items.push({
+      requirementId: nextReqId(),
+      requirementText: 'Responsive Auto-Layout',
       name: 'Responsive Auto-Layout',
       status: autoCount > 0 ? 'PRESENT' : 'MISSING',
+      matchedEvidenceRefs: autoCount > 0 ? ['E1'] : [],
+      matchedNodeIds: [],
+      rationale: `${autoCount} auto-layout frame(s) detected.`,
       evidence: `${autoCount} auto-layout frame(s) detected.`,
+      limitations: [],
+      confidence: 'HIGH',
     })
   }
 
@@ -1271,6 +1786,7 @@ function assessMandatoryDeliverables({
     hasMissing: items.some((i) => i.status === 'MISSING'),
     hasPartial: items.some((i) => i.status === 'PARTIAL'),
     hasUnverified: items.some((i) => i.status === 'UNVERIFIED'),
+    prototypeGraph: graphAnalysis,
   }
 }
 
@@ -1451,15 +1967,9 @@ async function prepareReevaluationAdvisory({
     appealContext: {
       appealReason,
       requestedAt,
-      originalTotalMarks,
       originalTotalMaxMarks: originalTotalMaxMarks || assignmentTotalMarks,
-      originalOverallFeedback: originalEvaluation?.overallFeedback || '',
-      originalCriteria: originalCriteria.map((cr) => ({
-        criterionName: cr.criterionName,
-        marksAwarded: cr.awardedMarks ?? cr.marksAwarded ?? 0,
-        maxMarks: cr.maxMarks,
-        remarks: cr.facilitatorComment || cr.remarks || cr.automatedNotes || '',
-      })),
+      rubricCriterionNames: normalizedCriteria.map((c, idx) => c.name || `Criterion ${idx + 1}`),
+      antiAnchoringMode: 'evidence_first_independent',
     },
   })
 
@@ -1540,16 +2050,29 @@ async function prepareReevaluationAdvisory({
       qualityAssessment: draft.aiFeedback?.qualityAssessment || null,
       relevanceAssessment: draft.aiFeedback?.relevanceAssessment || null,
       screenshotCoverage: draft.aiFeedback?.screenshotCoverage || null,
-      evidenceProvenance: {
-        inspectionState: draft.aiFeedback?.inspectionState || 'not_applicable',
-        evidenceSource: evidenceProvenance.evidenceSource || draft.inspectionMetadata?.evidenceSource || null,
-        inspectionSource: evidenceProvenance.inspectionSource || null,
-        cacheHit: Boolean(evidenceProvenance.cacheHit),
-        renderedImagesAttached: Number(draft.aiFeedback?.screenshotCoverage?.attachedToGeminiCount || 0),
-        uploadedScreenshotsCount: Array.isArray(submission?.screenshots) ? submission.screenshots.length : 0,
-        pluginFilename: submission?.alternativeEvidence?.filename || null,
-        pluginUploadedAt: submission?.alternativeEvidence?.uploadedAt || null,
-      },
+      evidenceProvenance: (() => {
+        const isPluginEvidence =
+          inspectionResult?.evidenceSource === 'figma_plugin_upload' ||
+          inspectionResult?.metadata?.evidenceSource === 'figma_plugin_upload' ||
+          evidenceProvenance.evidenceSource === 'figma_plugin_upload'
+        const actualProv = isPluginEvidence ? inspectionResult?.provenance || {} : {}
+        return {
+          inspectionState: draft.aiFeedback?.inspectionState || 'not_applicable',
+          evidenceSource: evidenceProvenance.evidenceSource || draft.inspectionMetadata?.evidenceSource || null,
+          inspectionSource: evidenceProvenance.inspectionSource || null,
+          cacheHit: Boolean(evidenceProvenance.cacheHit),
+          renderedImagesAttached: Number(draft.aiFeedback?.screenshotCoverage?.attachedToGeminiCount || 0),
+          uploadedScreenshotsCount: Array.isArray(submission?.screenshots) ? submission.screenshots.length : 0,
+          pluginFilename: isPluginEvidence ? (actualProv.filename || submission?.alternativeEvidence?.filename || null) : null,
+          pluginUploadedAt: isPluginEvidence ? (actualProv.uploadedAt || submission?.alternativeEvidence?.uploadedAt || null) : null,
+          extractedAt: inspectionResult?.metadata?.lastModified || actualProv.extractedAt || inspectionResult?.inspectedAt || null,
+          packageSha256: isPluginEvidence ? (actualProv.packageSha256 || null) : null,
+          evidenceRevision: evidenceProvenance.evidenceRevision || null,
+          trustLevel: inspectionResult?.metadata?.trustLevel || (isPluginEvidence ? 'externally_supplied' : 'server_verified'),
+          bindingStatus: inspectionResult?.metadata?.bindingStatus || null,
+          screenshotCoverage: draft.aiFeedback?.screenshotCoverage || null,
+        }
+      })(),
       model: draft.model || geminiEvaluator.DEFAULT_MODEL,
       scoringMode: draft.scoringMode || 'GEMINI_AI_EVALUATION',
       evaluatedAt: new Date().toISOString(),
@@ -1564,11 +2087,14 @@ module.exports = {
   classifyCriterionRequirement,
   classifySubmissionCompletion,
   classifySubmissionQuality,
+  detectScreenPresence,
+  extractAssignmentRequirements,
   extractInspectionState,
   extractNamedScreens,
   isFigmaDependentCriterion,
   prepareBaselineHeuristicDraft,
   prepareEvaluationDraft,
   prepareReevaluationAdvisory,
+  validateCriterionEvidenceGrounding,
   verifyAssignmentRelevance,
 }

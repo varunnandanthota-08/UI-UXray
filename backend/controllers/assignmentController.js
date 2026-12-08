@@ -1,4 +1,5 @@
 const Assignment = require('../models/Assignment')
+const Evaluation = require('../models/Evaluation')
 const Rubric = require('../models/Rubric')
 const Submission = require('../models/Submission')
 const User = require('../models/User')
@@ -273,6 +274,25 @@ async function updateAssignment(req, res) {
     if (rubricCheck.error) return fail(res, rubricCheck.error[0], rubricCheck.error[1])
     if (rubricCheck.provided) {
       payload.rubricId = rubricCheck.rubricId
+    }
+
+    const hasApprovedEvaluations = await Evaluation.exists({
+      assignmentId: assignment._id,
+      status: 'approved',
+    })
+    if (hasApprovedEvaluations) {
+      if (
+        payload.totalMarks !== undefined &&
+        Number(payload.totalMarks) !== Number(assignment.totalMarks)
+      ) {
+        return fail(res, 409, 'Cannot change assignment totalMarks after finalized evaluations exist')
+      }
+      if (
+        rubricCheck.provided &&
+        String(rubricCheck.rubricId || '') !== String(assignment.rubricId || '')
+      ) {
+        return fail(res, 409, 'Cannot change assignment rubric after finalized evaluations exist')
+      }
     }
 
     Object.assign(assignment, payload, curriculum)

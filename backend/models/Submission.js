@@ -51,12 +51,19 @@ const submissionSchema = new mongoose.Schema(
           dataUrl: { type: String },
           mimeType: { type: String, trim: true },
           caption: { type: String, trim: true },
+          source: { type: String, trim: true },
+          nodeId: { type: String, trim: true },
         },
       ],
       default: [],
     },
     alternativeEvidence: {
       type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
+    evidenceRevision: {
+      type: String,
+      trim: true,
       default: null,
     },
     status: {
@@ -71,6 +78,7 @@ const submissionSchema = new mongoose.Schema(
   { timestamps: true },
 )
 
-submissionSchema.index({ assignmentId: 1, studentId: 1 }, { unique: true })
+// Multiple historical submission attempts per (assignmentId, studentId) are supported and deduplicated at read time
+submissionSchema.index({ assignmentId: 1, studentId: 1, submittedAt: -1 })
 
 module.exports = mongoose.model('Submission', submissionSchema)

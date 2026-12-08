@@ -130,7 +130,7 @@ export const Login = () => {
         </div>
 
         <Link
-          to={`/signup?role=${role}`}
+          to="/signup"
           className="text-xs font-semibold text-brand-blue hover:underline flex items-center gap-1"
         >
           <span>Create an account</span>
@@ -216,6 +216,16 @@ export const Login = () => {
             <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-start gap-2.5 text-xs text-emerald-800 animate-in fade-in">
               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <span className="leading-relaxed font-medium">Account registered successfully! Please enter your password to sign in.</span>
+            </div>
+          )}
+
+          {/* Server Logout Warning Banner */}
+          {searchParams.get('logoutWarning') === 'revocation_failed' && (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-2xl flex items-start gap-2.5 text-xs text-amber-800 animate-in fade-in">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span className="leading-relaxed font-medium">
+                Signed out locally, but server-side session revocation failed. Please verify connectivity or sign out from all devices.
+              </span>
             </div>
           )}
 

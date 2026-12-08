@@ -1,0 +1,57 @@
+{
+  "manifestVersion": "1.0",
+  "baselineId": "phase3b-baseline-v1",
+  "totalPlannedSamples": 35,
+  "categories": [
+    "empty_or_placeholder",
+    "unrelated",
+    "incomplete",
+    "poor_quality_completed",
+    "average_quality",
+    "high_quality",
+    "inaccessible_or_invalid"
+  ],
+  "samples": [
+    { "id": "bm-empty-01", "category": "empty_or_placeholder", "split": "dev", "unitId": "unit-1", "labelled": false, "groundTruthMarks": null, "status": "available" },
+    { "id": "bm-empty-02", "category": "empty_or_placeholder", "split": "dev", "unitId": "unit-2", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-empty-03", "category": "empty_or_placeholder", "split": "dev", "unitId": "unit-3", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-empty-04", "category": "empty_or_placeholder", "split": "val", "unitId": "unit-4", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-empty-05", "category": "empty_or_placeholder", "split": "val", "unitId": "unit-5", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+
+    { "id": "bm-unrel-01", "category": "unrelated", "split": "dev", "unitId": "unit-1", "labelled": false, "groundTruthMarks": null, "status": "available" },
+    { "id": "bm-unrel-02", "category": "unrelated", "split": "dev", "unitId": "unit-2", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-unrel-03", "category": "unrelated", "split": "dev", "unitId": "unit-4", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-unrel-04", "category": "unrelated", "split": "val", "unitId": "unit-5", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-unrel-05", "category": "unrelated", "split": "val", "unitId": "unit-6", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+
+    { "id": "bm-incmp-01", "category": "incomplete", "split": "dev", "unitId": "unit-2", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-incmp-02", "category": "incomplete", "split": "dev", "unitId": "unit-3", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-incmp-03", "category": "incomplete", "split": "dev", "unitId": "unit-4", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-incmp-04", "category": "incomplete", "split": "val", "unitId": "unit-5", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-incmp-05", "category": "incomplete", "split": "val", "unitId": "unit-6", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+
+    { "id": "bm-poor-01", "category": "poor_quality_completed", "split": "dev", "unitId": "unit-1", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-poor-02", "category": "poor_quality_completed", "split": "dev", "unitId": "unit-3", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-poor-03", "category": "poor_quality_completed", "split": "dev", "unitId": "unit-4", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-poor-04", "category": "poor_quality_completed", "split": "val", "unitId": "unit-5", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-poor-05", "category": "poor_quality_completed", "split": "val", "unitId": "unit-6", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+
+    { "id": "bm-avg-01", "category": "average_quality", "split": "dev", "unitId": "unit-2", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-avg-02", "category": "average_quality", "split": "dev", "unitId": "unit-3", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-avg-03", "category": "average_quality", "split": "dev", "unitId": "unit-4", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-avg-04", "category": "average_quality", "split": "val", "unitId": "unit-5", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-avg-05", "category": "average_quality", "split": "val", "unitId": "unit-6", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+
+    { "id": "bm-high-01", "category": "high_quality", "split": "dev", "unitId": "unit-4", "labelled": false, "groundTruthMarks": null, "status": "available" },
+    { "id": "bm-high-02", "category": "high_quality", "split": "dev", "unitId": "unit-2", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-high-03", "category": "high_quality", "split": "dev", "unitId": "unit-3", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-high-04", "category": "high_quality", "split": "val", "unitId": "unit-5", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-high-05", "category": "high_quality", "split": "val", "unitId": "unit-6", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+
+    { "id": "bm-inacc-01", "category": "inaccessible_or_invalid", "split": "dev", "unitId": "unit-1", "labelled": false, "groundTruthMarks": null, "status": "available" },
+    { "id": "bm-inacc-02", "category": "inaccessible_or_invalid", "split": "dev", "unitId": "unit-2", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-inacc-03", "category": "inaccessible_or_invalid", "split": "dev", "unitId": "unit-3", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-inacc-04", "category": "inaccessible_or_invalid", "split": "val", "unitId": "unit-5", "labelled": false, "groundTruthMarks": null, "status": "planned" },
+    { "id": "bm-inacc-05", "category": "inaccessible_or_invalid", "split": "val", "unitId": "unit-6", "labelled": false, "groundTruthMarks": null, "status": "planned" }
+  ]
+}

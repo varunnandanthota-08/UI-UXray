@@ -98,3 +98,74 @@ export function computeCriterionAttainment({ criterion = {}, evaluations = [] } 
     attainmentVariant,
   };
 }
+
+/**
+ * Resolves the authoritative max marks for an evaluation record from its
+ * finalized version/snapshot before falling back to assignment maxScore.
+ * Returns null when no positive finite max marks exist.
+ */
+export function resolveEvaluationMaxScore(ev = {}) {
+  if (!ev || typeof ev !== 'object') return null;
+
+  const versionList = Array.isArray(ev.versions) ? ev.versions : [];
+  const latestVersion = versionList.length > 0 ? versionList[versionList.length - 1] : null;
+  const snapshotBreakdown =
+    Array.isArray(latestVersion?.criteriaBreakdown) && latestVersion.criteriaBreakdown.length > 0
+      ? latestVersion.criteriaBreakdown
+      : Array.isArray(ev.criteriaBreakdown)
+      ? ev.criteriaBreakdown
+      : [];
+
+  if (snapshotBreakdown.length > 0) {
+    let sumMax = 0;
+    let allValid = true;
+    for (const cb of snapshotBreakdown) {
+      const m = Number(cb?.maxScore ?? cb?.maxMarks ?? cb?.points);
+      if (!Number.isFinite(m) || m <= 0) {
+        allValid = false;
+        break;
+      }
+      sumMax += m;
+    }
+    if (allValid && sumMax > 0) return sumMax;
+  }
+
+  const directMax = Number(ev.maxScore ?? ev.totalMaxMarks ?? ev.assignmentId?.totalMarks);
+  if (Number.isFinite(directMax) && directMax > 0) return directMax;
+
+  return null;
+}
+
+/**
+ * Computes normalized average evaluation percentage across valid finalized scores
+ * (including genuine 0 scores, excluding null/undefined/unassessable entries).
+ */
+export function computeEvaluationAverageSummary(evaluations = []) {
+  const list = Array.isArray(evaluations) ? evaluations : [];
+  const validPercentages = [];
+
+  for (const ev of list) {
+    if (!ev || ev.assessable === false || ev.status === 'UNABLE_TO_ASSESS') continue;
+    const versionList = Array.isArray(ev.versions) ? ev.versions : [];
+    const latestVersion = versionList.length > 0 ? versionList[versionList.length - 1] : null;
+    const rawScore = latestVersion?.score ?? latestVersion?.finalMarks ?? ev.score ?? ev.finalMarks;
+    if (rawScore === null || rawScore === undefined || rawScore === '') continue;
+
+    const numericScore = Number(rawScore);
+    const maxScore = resolveEvaluationMaxScore(ev);
+    if (!Number.isFinite(numericScore) || numericScore < 0 || !maxScore || maxScore <= 0) {
+      continue;
+    }
+    validPercentages.push((numericScore / maxScore) * 100);
+  }
+
+  if (validPercentages.length === 0) {
+    return { averagePercent: null, validCount: 0 };
+  }
+
+  const meanPct = validPercentages.reduce((sum, p) => sum + p, 0) / validPercentages.length;
+  return {
+    averagePercent: Math.round(meanPct * 10) / 10,
+    validCount: validPercentages.length,
+  };
+}

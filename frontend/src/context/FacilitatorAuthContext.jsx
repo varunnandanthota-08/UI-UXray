@@ -22,11 +22,20 @@ export const FacilitatorAuthProvider = ({ children }) => {
   });
   const [loading, setLoading] = useState(true);
 
-  const logout = () => {
+  const logout = async ({ allSessions = false } = {}) => {
+    const token = localStorage.getItem('barabari_facilitator_token');
+    let revocationResult = { serverRevoked: true, error: null };
+    if (token && !String(token).startsWith('demo-token-')) {
+      revocationResult = await authService.logout('facilitator', { allSessions });
+      if (!revocationResult.serverRevoked) {
+        console.warn('[FacilitatorAuthContext] Server-side logout revocation failed:', revocationResult.error);
+      }
+    }
     localStorage.removeItem('barabari_facilitator_token');
     localStorage.removeItem('barabari_facilitator_user');
     sessionStorage.setItem('barabari_facilitator_logged_out', 'true');
     setFacilitator(null);
+    return revocationResult;
   };
 
   // On startup, validate token with backend GET /api/auth/me
@@ -67,15 +76,8 @@ export const FacilitatorAuthProvider = ({ children }) => {
           } catch {
             logout();
           }
-        } else if (!beUser && storedUser) {
-          // Backend is offline/unreachable (temporary outage): preserve valid session
-          try {
-            setFacilitator(JSON.parse(storedUser));
-          } catch {
-            logout();
-          }
         } else {
-          // Active rejection or invalid role
+          // Active rejection, DB unavailability, or invalid role
           logout();
         }
       })

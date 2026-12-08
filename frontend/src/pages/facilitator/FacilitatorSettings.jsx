@@ -272,15 +272,37 @@ export const FacilitatorSettings = () => {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex overflow-x-auto no-scrollbar gap-2 pb-1 border-b border-brand-border">
-        {tabs.map((t) => {
+      <div
+        role="tablist"
+        aria-label="Settings sections"
+        className="flex overflow-x-auto no-scrollbar gap-2 pb-1 border-b border-brand-border"
+      >
+        {tabs.map((t, idx) => {
           const Icon = t.icon;
           const isActive = activeTab === t.id;
           return (
             <button
               key={t.id}
+              id={`settings-tab-${t.id}`}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-controls={`settings-panel-${t.id}`}
+              tabIndex={isActive ? 0 : -1}
               onClick={() => setActiveTab(t.id)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                  e.preventDefault();
+                  const nextIdx =
+                    e.key === 'ArrowRight'
+                      ? (idx + 1) % tabs.length
+                      : (idx - 1 + tabs.length) % tabs.length;
+                  const nextTab = tabs[nextIdx];
+                  setActiveTab(nextTab.id);
+                  document.getElementById(`settings-tab-${nextTab.id}`)?.focus();
+                }
+              }}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue ${
                 isActive
                   ? 'bg-brand-blue text-white shadow-sm'
                   : 'text-brand-text-secondary hover:text-brand-text-primary hover:bg-[#F7F7F4]'
@@ -295,7 +317,12 @@ export const FacilitatorSettings = () => {
 
       {/* Tab 1: Profile & Account */}
       {activeTab === 'profile' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div
+          id="settings-panel-profile"
+          role="tabpanel"
+          aria-labelledby="settings-tab-profile"
+          className="grid grid-cols-1 lg:grid-cols-3 gap-6"
+        >
           {/* Profile Overview Card */}
           <Card className="lg:col-span-1 p-6 space-y-6">
             <div className="flex flex-col items-center text-center">
@@ -496,7 +523,7 @@ export const FacilitatorSettings = () => {
 
       {/* Tab 2: Evaluation Preferences & AI Rules */}
       {activeTab === 'evaluation' && (
-        <Card className="p-6 space-y-6">
+        <Card id="settings-panel-evaluation" role="tabpanel" aria-labelledby="settings-tab-evaluation" className="p-5 sm:p-6 space-y-5">
           <div>
             <div className="flex items-center gap-2 mb-1">
               <h2 className="text-base font-black text-brand-text-primary">
@@ -669,7 +696,7 @@ export const FacilitatorSettings = () => {
 
       {/* Tab 3: Notifications & Alerts */}
       {activeTab === 'notifications' && (
-        <Card className="p-6 space-y-6">
+        <Card id="settings-panel-notifications" role="tabpanel" aria-labelledby="settings-tab-notifications" className="p-5 sm:p-6 space-y-5">
           <div>
             <h2 className="text-base font-black text-brand-text-primary">
               Facilitator Alerts & Notification Triggers
@@ -785,7 +812,7 @@ export const FacilitatorSettings = () => {
 
       {/* Tab 4: Display & Density */}
       {activeTab === 'interface' && (
-        <Card className="p-6 space-y-6">
+        <Card id="settings-panel-interface" role="tabpanel" aria-labelledby="settings-tab-interface" className="p-5 sm:p-6 space-y-5">
           <div>
             <h2 className="text-base font-black text-brand-text-primary">
               Interface & Display Density
@@ -862,7 +889,7 @@ export const FacilitatorSettings = () => {
 
       {/* Tab 5: Security & Session */}
       {activeTab === 'security' && (
-        <Card className="p-6 space-y-6">
+        <Card id="settings-panel-security" role="tabpanel" aria-labelledby="settings-tab-security" className="p-5 sm:p-6 space-y-5">
           <div>
             <h2 className="text-base font-black text-brand-text-primary">
               Security & Active Session
@@ -945,7 +972,7 @@ export const FacilitatorSettings = () => {
 
       {/* Tab 6: Help & Workflow Guidance */}
       {activeTab === 'help' && (
-        <Card className="p-6 space-y-6">
+        <Card id="settings-panel-help" role="tabpanel" aria-labelledby="settings-tab-help" className="p-5 sm:p-6 space-y-5">
           <div>
             <h2 className="text-base font-black text-brand-text-primary">
               Facilitator Evaluation Workflow & Guidance

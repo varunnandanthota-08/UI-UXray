@@ -221,7 +221,7 @@ export const EvaluationDetails = () => {
       {/* ------------------------------------------------------------- */}
       {/* 1. Assessment summary, approval status, score, and evaluator */}
       {/* ------------------------------------------------------------- */}
-      <section className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-card space-y-6" aria-labelledby="assessment-summary-heading">
+      <section className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-card space-y-4 sm:space-y-5" aria-labelledby="assessment-summary-heading">
         <div className="flex flex-col md:flex-row md:items-start justify-between gap-6 pb-6 border-b border-brand-border">
           <div className="space-y-2">
             <div className="flex items-center gap-2">
@@ -394,7 +394,7 @@ export const EvaluationDetails = () => {
         </h2>
 
         {reEvaluation ? (
-          <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-card space-y-4">
+          <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-card space-y-4">
             <div className="flex items-center justify-between pb-4 border-b border-brand-border">
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-[#946F00]" />
@@ -469,7 +469,7 @@ export const EvaluationDetails = () => {
             </div>
           </div>
         ) : (
-          <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+          <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:gap-6">
             <div className="space-y-1.5 max-w-xl">
               <div className="flex items-center gap-2 text-brand-blue font-bold text-xs uppercase tracking-wider">
                 <HelpCircle className="w-4 h-4" />

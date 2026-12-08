@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Button from '../ui/Button';
 import Badge from '../ui/Badge';
 import RubricModal from './RubricModal';
@@ -44,6 +44,67 @@ export const AssignmentModal = ({
   const [errors, setErrors] = useState({});
   const [submitError, setSubmitError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDirty, setIsDirty] = useState(false);
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const modalRef = useRef(null);
+  const previousFocusRef = useRef(null);
+  const isSubmittingRef = useRef(false);
+  const isDirtyRef = useRef(false);
+  const showDiscardConfirmRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    isSubmittingRef.current = isSubmitting;
+    isDirtyRef.current = isDirty;
+    showDiscardConfirmRef.current = showDiscardConfirm;
+    onCloseRef.current = onClose;
+  });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    previousFocusRef.current = document.activeElement;
+    const focusTimer = setTimeout(() => {
+      const firstFocusable = modalRef.current?.querySelector('input, select, textarea, button');
+      firstFocusable?.focus();
+    }, 0);
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && !isSubmittingRef.current) {
+        if (showDiscardConfirmRef.current) {
+          setShowDiscardConfirm(false);
+          return;
+        }
+        if (isDirtyRef.current) {
+          setShowDiscardConfirm(true);
+          return;
+        }
+        onCloseRef.current();
+        return;
+      }
+      if (e.key === 'Tab' && modalRef.current) {
+        const focusables = modalRef.current.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
+  }, [isOpen]);
 
   // Rubric selection & inline creation state
   const [rubricMode, setRubricMode] = useState('existing'); // 'existing' | 'new'
@@ -118,6 +179,8 @@ export const AssignmentModal = ({
     setErrors({});
     setSubmitError(null);
     setIsSubmitting(false);
+    setIsDirty(false);
+    setShowDiscardConfirm(false);
     loadRubrics();
   }, [assignment, isOpen, loadRubrics]);
 
@@ -128,6 +191,8 @@ export const AssignmentModal = ({
 
   // Requirements handlers
   const handleAddRequirement = () => {
+    setIsDirty(true);
+    setShowDiscardConfirm(false);
     setRequirements([
       ...requirements,
       { id: `req-${Date.now()}`, title: '', description: '', required: true }
@@ -135,6 +200,8 @@ export const AssignmentModal = ({
   };
 
   const handleUpdateRequirement = (index, field, value) => {
+    setIsDirty(true);
+    setShowDiscardConfirm(false);
     const updated = [...requirements];
     updated[index] = { ...updated[index], [field]: value };
     setRequirements(updated);
@@ -142,7 +209,24 @@ export const AssignmentModal = ({
 
   const handleRemoveRequirement = (index) => {
     if (requirements.length <= 1) return;
+    setIsDirty(true);
+    setShowDiscardConfirm(false);
     setRequirements(requirements.filter((_, i) => i !== index));
+  };
+
+  const handleAttemptClose = () => {
+    if (isSubmitting) return;
+    if (isDirty) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+    onClose();
+  };
+
+  const handleConfirmDiscard = () => {
+    setShowDiscardConfirm(false);
+    setIsDirty(false);
+    onClose();
   };
 
   const validate = () => {
@@ -170,6 +254,7 @@ export const AssignmentModal = ({
     setSelectedRubricId(savedRubric.id);
     setNewlyCreatedRubricId(savedRubric.id);
     setRubricMode('existing');
+    setIsDirty(true);
     return savedRubric;
   };
 
@@ -204,6 +289,8 @@ export const AssignmentModal = ({
     setSubmitError(null);
     try {
       await onSave(payload);
+      setIsDirty(false);
+      setShowDiscardConfirm(false);
       onClose();
     } catch (err) {
       setSubmitError(err?.userFriendlyMessage || err?.message || 'Failed to save assignment. Please try again.');
@@ -214,10 +301,21 @@ export const AssignmentModal = ({
 
   return (
     <>
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl border border-brand-border shadow-2xl w-full max-w-3xl my-8 overflow-hidden flex flex-col max-h-[90vh]">
+    <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleAttemptClose();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-200"
+    >
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="assignment-modal-title"
+        className="bg-white rounded-3xl border border-brand-border shadow-2xl w-full max-w-3xl my-6 overflow-hidden flex flex-col max-h-[90vh]"
+      >
         {/* Modal Header */}
-        <div className="px-6 py-5 border-b border-brand-border flex items-center justify-between bg-[#FCFCFA]">
+        <div className="px-5 py-4 border-b border-brand-border flex items-center justify-between bg-[#FCFCFA]">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
               <span className="text-[10px] font-bold uppercase tracking-wider text-brand-blue bg-brand-blue-light px-2.5 py-0.5 rounded-full">
@@ -227,21 +325,31 @@ export const AssignmentModal = ({
                 Course: {currentCourse.title}
               </span>
             </div>
-            <h2 className="text-lg md:text-xl font-bold text-brand-text-primary tracking-tight">
+            <h2 id="assignment-modal-title" className="text-lg md:text-xl font-bold text-brand-text-primary tracking-tight">
               {isEditing ? `Edit Assignment: ${assignment?.title}` : 'Create Studio Assignment'}
             </h2>
           </div>
 
           <button
-            onClick={onClose}
-            className="p-2 rounded-xl text-brand-text-secondary hover:text-brand-text-primary hover:bg-[#F0F0EB] transition-colors"
+            type="button"
+            disabled={isSubmitting}
+            onClick={handleAttemptClose}
+            aria-label="Close assignment dialog"
+            className="p-2 rounded-xl text-brand-text-secondary hover:text-brand-text-primary hover:bg-[#F0F0EB] transition-colors disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Modal Body / Scrollable Form */}
-        <form onSubmit={handleSubmit} className="p-6 md:p-8 space-y-6 overflow-y-auto flex-1 text-xs">
+        <form
+          onSubmit={handleSubmit}
+          onChangeCapture={() => {
+            setIsDirty(true);
+            if (showDiscardConfirm) setShowDiscardConfirm(false);
+          }}
+          className="p-4 sm:p-5 md:p-6 space-y-4 sm:space-y-5 overflow-y-auto flex-1 text-xs"
+        >
           {/* Section 1: Course Hierarchy & Unit Mapping */}
           <div className="space-y-3 pb-4 border-b border-brand-border/60">
             <div className="flex items-center gap-2 text-brand-blue font-bold uppercase tracking-wider text-[11px]">
@@ -682,13 +790,41 @@ export const AssignmentModal = ({
             </div>
           )}
 
+          {showDiscardConfirm && (
+            <div
+              role="alertdialog"
+              aria-label="Unsaved assignment changes"
+              className="p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2"
+            >
+              <span className="font-semibold">You have unsaved changes. Discard them?</span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowDiscardConfirm(false)}
+                >
+                  Keep Editing
+                </Button>
+                <Button
+                  type="button"
+                  variant="danger"
+                  size="sm"
+                  onClick={handleConfirmDiscard}
+                >
+                  Discard
+                </Button>
+              </div>
+            </div>
+          )}
+
           {/* Modal Footer Actions */}
           <div className="pt-4 border-t border-brand-border flex items-center justify-between">
             <Button
               type="button"
               variant="ghost"
               size="md"
-              onClick={onClose}
+              onClick={handleAttemptClose}
               disabled={isSubmitting}
             >
               Cancel

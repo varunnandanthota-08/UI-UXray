@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert')
+const mongoose = require('mongoose')
 const { generateAiDraft } = require('../controllers/evaluationController')
 const Rubric = require('../models/Rubric')
 const Submission = require('../models/Submission')
@@ -39,6 +40,11 @@ test('generateAiDraft Controller Unit Integration Suite', async (t) => {
   const origCreateEval = Evaluation.create
   const origInspectFigmaDesign = figmaInspector.inspectFigmaDesign
   const origEvaluateWithGemini = geminiEvaluator.evaluateWithGemini
+  const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState')
+  const origStartSession = mongoose.startSession
+
+  Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true, writable: true })
+  mongoose.startSession = async () => ({ withTransaction: async (fn) => fn(), endSession: async () => {} })
 
   t.after(() => {
     Submission.findById = origFindByIdSub
@@ -48,6 +54,8 @@ test('generateAiDraft Controller Unit Integration Suite', async (t) => {
     Evaluation.create = origCreateEval
     figmaInspector.inspectFigmaDesign = origInspectFigmaDesign
     geminiEvaluator.evaluateWithGemini = origEvaluateWithGemini
+    if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState)
+    mongoose.startSession = origStartSession
   })
 
   await t.test('1. Calculates weighted score correctly with genuine Gemini evaluation and verifies Figma evidence', async () => {
@@ -141,8 +149,9 @@ test('generateAiDraft Controller Unit Integration Suite', async (t) => {
     Evaluation.findOne = async () => null
     let createdPayload = null
     Evaluation.create = async (payload) => {
-      createdPayload = payload
-      return { ...payload, _id: 'eval-001' }
+      const doc = Array.isArray(payload) ? payload[0] : payload
+      createdPayload = doc
+      return { ...doc, _id: 'eval-001' }
     }
 
     const req = {
@@ -356,8 +365,9 @@ test('generateAiDraft Controller Unit Integration Suite', async (t) => {
     let createdPayload = null
     Evaluation.findOne = async () => null
     Evaluation.create = async (payload) => {
-      createdPayload = payload
-      return { ...payload, _id: 'eval-004' }
+      const doc = Array.isArray(payload) ? payload[0] : payload
+      createdPayload = doc
+      return { ...doc, _id: 'eval-004' }
     }
 
     const req = {

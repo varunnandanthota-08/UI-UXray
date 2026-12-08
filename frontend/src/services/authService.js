@@ -96,8 +96,8 @@ export const authService = {
       throw new Error('Password must be at least 6 characters long.');
     }
 
-    if (!cleanRole || (cleanRole !== 'student' && cleanRole !== 'facilitator')) {
-      throw new Error('Role is required. Please select Student or Facilitator.');
+    if (cleanRole !== 'student') {
+      throw new Error('Public registration is restricted to Student accounts.');
     }
 
     // 1. Primary: Attempt Real Backend Registration
@@ -164,8 +164,8 @@ export const authService = {
       throw new Error('Password is required.');
     }
 
-    if (!cleanRole || (cleanRole !== 'student' && cleanRole !== 'facilitator')) {
-      throw new Error('Role is required. Please select Student or Facilitator.');
+    if (cleanRole !== 'student' && cleanRole !== 'facilitator') {
+      throw new Error('Please select a valid account role.');
     }
 
     // 1. Primary: Attempt Real Backend Login
@@ -295,6 +295,22 @@ export const authService = {
         return null;
       }
       throw error;
+    }
+  },
+
+  /**
+   * Revoke current session (or all sessions) on the backend
+   */
+  logout: async (role, { allSessions = false } = {}) => {
+    try {
+      const endpoint = allSessions ? '/auth/logout-all' : '/auth/logout';
+      await apiClient.post(endpoint, { allSessions }, role ? { role } : {});
+      return { serverRevoked: true, error: null };
+    } catch (error) {
+      return {
+        serverRevoked: false,
+        error: error?.userFriendlyMessage || error?.message || 'Unable to revoke session on server.',
+      };
     }
   }
 };

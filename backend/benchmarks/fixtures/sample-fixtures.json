@@ -1,0 +1,266 @@
+[
+  {
+    "id": "bm-empty-01",
+    "category": "empty_or_placeholder",
+    "split": "dev",
+    "unitId": "unit-1",
+    "labelled": false,
+    "groundTruthMarks": null,
+    "syntheticExpectedClassification": { "relevanceStatus": "UNABLE_TO_DETERMINE", "completionStatus": "NOT_STARTED" },
+    "submission": {
+      "_id": "sub-bm-empty-01",
+      "assignmentId": "asg-bm-unit1",
+      "studentId": "stu-synthetic-01",
+      "figmaUrl": "https://www.figma.com/design/SYNTHETICEMPTY01/Empty-Template"
+    },
+    "assignment": {
+      "_id": "asg-bm-unit1",
+      "title": "Design Thinking & User Research Board",
+      "unitId": "unit-1",
+      "description": "Create an affinity map and user persona summary.",
+      "requiredScreens": ["Persona", "Journey Map"]
+    },
+    "rubric": {
+      "criteria": [
+        { "criterionId": "research_depth", "name": "Research Depth", "maxMarks": 5 },
+        { "criterionId": "synthesis_clarity", "name": "Synthesis Clarity", "maxMarks": 5 }
+      ]
+    },
+    "figmaInspection": {
+      "ok": true,
+      "inspectionState": "VERIFIED_EMPTY",
+      "evidenceSource": "offline_fixture",
+      "metadata": { "fileKey": "SYNTHETICEMPTY01", "artifactKind": "figma_design", "documentName": "Untitled" },
+      "evidence": {
+        "summary": { "totalNodesScanned": 3, "nodesRetained": 3, "totalFramesCount": 1, "meaningfulFramesCount": 0, "isEmptyArtifact": true },
+        "nodes": [{ "id": "1:1", "name": "Frame 1", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } }],
+        "renderedImagesCount": 0
+      },
+      "renderedImages": []
+    }
+  },
+  {
+    "id": "bm-inacc-01",
+    "category": "inaccessible_or_invalid",
+    "split": "dev",
+    "unitId": "unit-1",
+    "labelled": false,
+    "groundTruthMarks": null,
+    "syntheticExpectedClassification": { "relevanceStatus": "UNABLE_TO_DETERMINE", "completionStatus": "UNABLE_TO_ASSESS" },
+    "submission": {
+      "_id": "sub-bm-inacc-01",
+      "assignmentId": "asg-bm-unit1",
+      "studentId": "stu-synthetic-02",
+      "figmaUrl": "https://www.figma.com/design/SYNTHETICLOCKED01/Private-File"
+    },
+    "assignment": {
+      "_id": "asg-bm-unit1",
+      "title": "Design Thinking & User Research Board",
+      "unitId": "unit-1",
+      "description": "Create an affinity map and user persona summary.",
+      "requiredScreens": ["Persona"]
+    },
+    "rubric": {
+      "criteria": [
+        { "criterionId": "research_depth", "name": "Research Depth", "maxMarks": 5 },
+        { "criterionId": "synthesis_clarity", "name": "Synthesis Clarity", "maxMarks": 5 }
+      ]
+    },
+    "figmaInspection": {
+      "ok": false,
+      "inspectionState": "INACCESSIBLE",
+      "statusCode": 403,
+      "error": "Figma file is private or permission denied (synthetic offline fixture)."
+    }
+  },
+  {
+    "id": "bm-high-01",
+    "category": "high_quality",
+    "split": "dev",
+    "unitId": "unit-4",
+    "labelled": false,
+    "groundTruthMarks": null,
+    "syntheticExpectedClassification": { "relevanceStatus": "RELEVANT", "completionStatus": "COMPLETED" },
+    "submission": {
+      "_id": "sub-bm-high-01",
+      "assignmentId": "asg-bm-unit4",
+      "studentId": "stu-synthetic-03",
+      "figmaUrl": "https://www.figma.com/design/SYNTHETICHIGH01/Grocery-Checkout-UI"
+    },
+    "assignment": {
+      "_id": "asg-bm-unit4",
+      "title": "Mobile Shopping Flow",
+      "unitId": "unit-4",
+      "description": "Design 4 screens: Product Listing, Product Details, Shopping Cart and Order Confirmation with interactive prototype.",
+      "requiredScreens": ["Product Listing", "Product Details", "Shopping Cart", "Order Confirmation"]
+    },
+    "rubric": {
+      "criteria": [
+        { "criterionId": "visual_hierarchy", "name": "Visual Hierarchy", "maxMarks": 5 },
+        { "criterionId": "component_consistency", "name": "Component Consistency", "maxMarks": 5 }
+      ]
+    },
+    "figmaInspection": {
+      "ok": true,
+      "inspectionState": "VERIFIED_CONTENT",
+      "evidenceSource": "offline_fixture",
+      "metadata": { "fileKey": "SYNTHETICHIGH01", "artifactKind": "figma_design", "documentName": "Grocery Checkout" },
+      "evidence": {
+        "summary": {
+          "totalNodesScanned": 48,
+          "nodesRetained": 48,
+          "totalFramesCount": 4,
+          "meaningfulFramesCount": 4,
+          "autoLayoutFrameCount": 4,
+          "prototypeConnectionCount": 3,
+          "prototypeSamples": [
+            { "sourceNodeId": "10:1", "destinationId": "10:2", "actionType": "NODE", "navigationType": "NAVIGATE" },
+            { "sourceNodeId": "10:2", "destinationId": "10:3", "actionType": "NODE", "navigationType": "NAVIGATE" },
+            { "sourceNodeId": "10:3", "destinationId": "10:4", "actionType": "NODE", "navigationType": "NAVIGATE" }
+          ],
+          "flowStartingPointIds": ["10:1"],
+          "textSamples": ["Fresh Market", "Your Bag", "Item Details", "Order Confirmed"],
+          "isEmptyArtifact": false,
+          "truncated": false
+        },
+        "nodes": [
+          { "id": "10:1", "name": "Catalog (PLP)", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } },
+          { "id": "10:2", "name": "PDP View", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } },
+          { "id": "10:3", "name": "Bag", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } },
+          { "id": "10:4", "name": "Thank You", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } }
+        ],
+        "renderedImagesCount": 0
+      },
+      "renderedImages": []
+    }
+  },
+  {
+    "id": "bm-multi-01",
+    "category": "high_quality",
+    "split": "dev",
+    "unitId": "unit-4",
+    "labelled": false,
+    "groundTruthMarks": null,
+    "syntheticExpectedClassification": { "relevanceStatus": "RELEVANT" },
+    "submission": {
+      "_id": "sub-bm-multi-01",
+      "figmaUrl": "https://www.figma.com/design/SYNTHETICMULTI01/Tienda"
+    },
+    "assignment": {
+      "title": "E-Commerce Checkout Application",
+      "description": "Design mobile screens with auto-layout."
+    },
+    "rubric": { "criteria": [{ "name": "Visual Hierarchy", "maxMarks": 10 }] },
+    "figmaInspection": {
+      "ok": true,
+      "inspectionState": "VERIFIED_CONTENT",
+      "metadata": { "fileKey": "SYNTHETICMULTI01", "artifactKind": "figma_design", "documentName": "Tienda Móvil" },
+      "evidence": {
+        "summary": {
+          "totalFramesCount": 3,
+          "meaningfulFramesCount": 3,
+          "autoLayoutFrameCount": 3,
+          "textSamples": ["Catálogo de Productos", "Carrito de Compras", "Confirmación"],
+          "isEmptyArtifact": false
+        },
+        "nodes": [
+          { "id": "1:1", "name": "Inicio", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } },
+          { "id": "1:2", "name": "Carrito", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } },
+          { "id": "1:3", "name": "Pago", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } }
+        ]
+      }
+    }
+  },
+  {
+    "id": "bm-generic-01",
+    "category": "average_quality",
+    "split": "dev",
+    "unitId": "unit-3",
+    "labelled": false,
+    "groundTruthMarks": null,
+    "syntheticExpectedClassification": { "relevanceStatus": "RELEVANT" },
+    "submission": { "_id": "sub-bm-generic-01", "figmaUrl": "https://www.figma.com/design/SYNTHETICGEN01/Flow" },
+    "assignment": {
+      "title": "Wireframing User Flow",
+      "description": "Design 3 wireframe screens for onboarding."
+    },
+    "rubric": { "criteria": [{ "name": "Wireframe Structure", "maxMarks": 10 }] },
+    "figmaInspection": {
+      "ok": true,
+      "inspectionState": "VERIFIED_CONTENT",
+      "metadata": { "fileKey": "SYNTHETICGEN01", "artifactKind": "figma_design", "documentName": "Untitled" },
+      "evidence": {
+        "summary": { "totalFramesCount": 3, "meaningfulFramesCount": 3, "autoLayoutFrameCount": 2, "textSamples": ["Step 1", "Continue"], "isEmptyArtifact": false },
+        "nodes": [
+          { "id": "1:1", "name": "Screen 1", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } },
+          { "id": "1:2", "name": "Screen 2", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } },
+          { "id": "1:3", "name": "Screen 3", "type": "FRAME", "depth": 1, "dimensions": { "width": 375, "height": 812 } }
+        ]
+      }
+    }
+  },
+  {
+    "id": "bm-unrel-01",
+    "category": "unrelated",
+    "split": "dev",
+    "unitId": "unit-1",
+    "labelled": false,
+    "groundTruthMarks": null,
+    "syntheticExpectedClassification": { "relevanceStatus": "UNRELATED" },
+    "submission": { "_id": "sub-bm-unrel-01", "figmaUrl": "https://www.figma.com/design/SYNTHETICUNREL01/Pizza-Promo" },
+    "assignment": {
+      "title": "Banking Onboarding KYC Verification Flow",
+      "description": "Mobile identity verification workflow and document upload accessibility."
+    },
+    "rubric": {
+      "criteria": [
+        { "name": "Core Workflow & Functional Execution", "maxMarks": 10 },
+        { "name": "Visual Rigor & Auto-Layout Discipline", "maxMarks": 10 }
+      ]
+    },
+    "figmaInspection": {
+      "ok": true,
+      "inspectionState": "VERIFIED_CONTENT",
+      "metadata": { "fileKey": "SYNTHETICUNREL01", "artifactKind": "figma_design", "documentName": "Pizza Recipe Banner" },
+      "evidence": {
+        "summary": {
+          "totalFramesCount": 2,
+          "meaningfulFramesCount": 2,
+          "autoLayoutFrameCount": 2,
+          "textSamples": ["Pepperoni Menu", "Woodfire Crust", "Oven Timer", "Mozzarella"],
+          "isEmptyArtifact": false
+        },
+        "nodes": [{ "id": "1:1", "name": "Pizza Promo Frame", "type": "FRAME", "depth": 1, "dimensions": { "width": 1200, "height": 800 } }]
+      }
+    }
+  },
+  {
+    "id": "bm-figjam-01",
+    "category": "average_quality",
+    "split": "val",
+    "unitId": "unit-1",
+    "labelled": false,
+    "groundTruthMarks": null,
+    "syntheticExpectedClassification": { "relevanceStatus": "RELEVANT" },
+    "submission": { "_id": "sub-bm-figjam-01", "figjamUrl": "https://www.figma.com/board/SYNTHETICFJ01/Research" },
+    "assignment": {
+      "title": "Affinity Mapping & User Research Board",
+      "description": "Synthesize user interview sticky notes into affinity clusters on a FigJam board."
+    },
+    "rubric": { "criteria": [{ "name": "Research Synthesis", "maxMarks": 10 }] },
+    "figmaInspection": {
+      "ok": true,
+      "inspectionState": "VERIFIED_CONTENT",
+      "metadata": { "fileKey": "SYNTHETICFJ01", "artifactKind": "figjam", "documentName": "Interview Synthesis" },
+      "evidence": {
+        "summary": {
+          "nonEmptyStickyCount": 6,
+          "connectorCount": 3,
+          "stickySamples": ["Checkout takes too many taps", "Users prefer UPI"],
+          "isEmptyArtifact": false
+        },
+        "nodes": [{ "id": "2:1", "name": "Pain Points", "type": "SECTION", "depth": 1 }]
+      }
+    }
+  }
+]

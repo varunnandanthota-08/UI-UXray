@@ -281,7 +281,7 @@ export const SubmitAssignment = () => {
       </div>
 
       {/* Submission Workspace Header */}
-      <div className="bg-white rounded-3xl border border-brand-border p-6 shadow-soft">
+      <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 shadow-soft">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-brand-border">
           <div>
             <span className="text-[11px] font-bold text-brand-blue uppercase tracking-wider bg-brand-blue-light px-2.5 py-1 rounded-full">
@@ -333,7 +333,7 @@ export const SubmitAssignment = () => {
 
       {/* Step 1: Requirements Checklist */}
       {step === 1 && (
-        <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft space-y-6 animate-in fade-in duration-150">
+        <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-soft space-y-5 animate-in fade-in duration-150">
           <div className="space-y-2">
             <span className="text-xs font-bold text-brand-blue uppercase tracking-wider">
               Step 1 of 5: Requirements
@@ -420,7 +420,7 @@ export const SubmitAssignment = () => {
 
       {/* Step 2: Figma Design Link */}
       {step === 2 && (
-        <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft space-y-6 animate-in fade-in duration-150">
+        <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-soft space-y-5 animate-in fade-in duration-150">
           <div className="space-y-2">
             <span className="text-xs font-bold text-brand-blue uppercase tracking-wider">
               Step 2 of 5: Figma Design Link
@@ -500,7 +500,7 @@ export const SubmitAssignment = () => {
 
       {/* Step 3: UX Artifacts */}
       {step === 3 && (
-        <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft space-y-6 animate-in fade-in duration-150">
+        <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-soft space-y-5 animate-in fade-in duration-150">
           <div className="space-y-2">
             <span className="text-xs font-bold text-brand-blue uppercase tracking-wider">
               Step 3 of 5: UX Artifacts & Notes
@@ -589,7 +589,7 @@ export const SubmitAssignment = () => {
       {/* Step 4: Review Submission */}
       {step === 4 && (
         <div className="space-y-6 animate-in fade-in duration-150">
-          <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft space-y-6">
+          <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-soft space-y-5">
             <div className="space-y-2">
               <span className="text-xs font-bold text-brand-blue uppercase tracking-wider">
                 Step 4 of 5: Review
@@ -726,7 +726,7 @@ export const SubmitAssignment = () => {
 
       {/* Step 5: Outcome */}
       {step === 5 && submissionResult && (
-        <div className="bg-white rounded-3xl border border-brand-border p-8 md:p-10 shadow-card text-center space-y-6 animate-in zoom-in-95 duration-200">
+        <div className="bg-white rounded-2xl border border-brand-border p-5 sm:p-6 md:p-8 shadow-card text-center space-y-5 animate-in zoom-in-95 duration-200">
           <div className="w-16 h-16 rounded-full bg-brand-success-bg text-brand-success flex items-center justify-center mx-auto shadow-sm">
             <FileCheck2 className="w-8 h-8" />
           </div>
@@ -741,7 +741,7 @@ export const SubmitAssignment = () => {
           </div>
 
           {/* Detailed Confirmation Box */}
-          <div className="p-6 bg-[#F8F9F8] rounded-3xl border border-brand-border max-w-lg mx-auto space-y-3 text-xs text-left">
+          <div className="p-4 sm:p-5 bg-[#F8F9F8] rounded-2xl border border-brand-border max-w-lg mx-auto space-y-3 text-xs text-left">
             <div className="flex justify-between border-b border-brand-border/60 pb-2.5">
               <span className="text-brand-text-secondary font-medium">Status:</span>
               <Badge variant="blue" size="sm" dot>

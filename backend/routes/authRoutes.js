@@ -1,11 +1,14 @@
 const express = require('express')
 const authMiddleware = require('../middleware/authMiddleware')
-const { login, register, getMe } = require('../controllers/authController')
+const { loginLimiter, registerLimiter } = require('../middleware/rateLimitMiddleware')
+const { login, register, getMe, logout, logoutAll } = require('../controllers/authController')
 
 const router = express.Router()
 
-router.post('/register', register)
-router.post('/login', login)
+router.post('/register', registerLimiter, register)
+router.post('/login', loginLimiter, login)
 router.get('/me', authMiddleware, getMe)
+router.post('/logout', authMiddleware, logout)
+router.post('/logout-all', authMiddleware, logoutAll)
 
 module.exports = router

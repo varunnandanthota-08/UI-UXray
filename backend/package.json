@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "nodemon server.js",
     "start": "node server.js",
-    "test": "node --test tests/designUrlValidator.test.js tests/rubricScorer.test.js tests/evaluationDraft.test.js tests/figmaInspector.test.js tests/figmaEvidenceCache.test.js tests/alternativeEvidencePlugin.test.js tests/prototypeRefinementRegression.test.js tests/completionQualityClassification.test.js tests/reevaluationWorkflow.test.js tests/aiReevaluationWorkflow.test.js tests/evaluationPreparer.test.js tests/geminiEvaluator.test.js tests/authRouteProtection.test.js tests/studentApiContract.test.js tests/evaluationDetailsContract.test.js tests/submissionLifecycle.test.js tests/facilitatorApiContract.test.js tests/rubricWorkflowAndNavigation.test.js tests/curriculumSyncAndEnrollment.test.js tests/batchEvaluationSync.test.js tests/evidenceGroundingAccuracy.test.js tests/asg3Regression.test.js"
+    "test": "node --test tests/designUrlValidator.test.js tests/rubricScorer.test.js tests/evaluationDraft.test.js tests/figmaInspector.test.js tests/figmaEvidenceCache.test.js tests/alternativeEvidencePlugin.test.js tests/phase2cEvidenceSecurity.test.js tests/phase2dHardening.test.js tests/phase3bEvidenceAndBenchmark.test.js tests/phase3cRelevanceAndDeliverables.test.js tests/phase3dCalibrationAndGrounding.test.js tests/phase3eValidationPrep.test.js tests/phase4bPerformance.test.js tests/phase4cDatabaseOptimization.test.js tests/phase4dBatchWorker.test.js tests/prototypeRefinementRegression.test.js tests/completionQualityClassification.test.js tests/reevaluationWorkflow.test.js tests/aiReevaluationWorkflow.test.js tests/evaluationPreparer.test.js tests/geminiEvaluator.test.js tests/authRouteProtection.test.js tests/phase2aSecurity.test.js tests/phase2bGradeIntegrity.test.js tests/studentApiContract.test.js tests/evaluationDetailsContract.test.js tests/submissionLifecycle.test.js tests/facilitatorApiContract.test.js tests/rubricWorkflowAndNavigation.test.js tests/curriculumSyncAndEnrollment.test.js tests/batchEvaluationSync.test.js tests/evidenceGroundingAccuracy.test.js tests/asg3Regression.test.js"
   },
   "dependencies": {
     "@google/genai": "^2.31.0",
@@ -15,6 +15,7 @@
     "cors": "^2.8.5",
     "dotenv": "^17.2.2",
     "express": "^5.1.0",
+    "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.18.0"
   },

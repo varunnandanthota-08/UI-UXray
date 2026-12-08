@@ -1,4 +1,5 @@
 const Assignment = require('../models/Assignment')
+const Evaluation = require('../models/Evaluation')
 const Rubric = require('../models/Rubric')
 const { isStudentEnrolledInAssignment, resolveStudentEnrollment } = require('./assignmentController')
 const {
@@ -79,6 +80,12 @@ function rubricPayload(body, createdBy) {
   }
   if (body.description !== undefined) {
     payload.description = normalizeString(body.description)
+  }
+  if (body.scoringPrecision !== undefined) {
+    const p = String(body.scoringPrecision).toLowerCase().trim()
+    if (['integer', 'half', 'decimal'].includes(p)) {
+      payload.scoringPrecision = p
+    }
   }
   if (body.status !== undefined) {
     const normalizedStatus = String(body.status).toUpperCase()
@@ -184,7 +191,7 @@ async function findOwnedRubric(id, req) {
 
   if (req.user.role === 'facilitator') {
     const ownerId = rubric.createdBy?.toString() || rubric.assignmentId?.createdBy?.toString()
-    if (ownerId && ownerId !== req.user.userId) {
+    if (!ownerId || ownerId !== req.user.userId) {
       return { error: [403, 'You do not own this rubric'] }
     }
   }
@@ -208,6 +215,15 @@ async function updateRubricById(req, res) {
     if (result.error) return fail(res, result.error[0], result.error[1])
 
     const { rubric } = result
+    if (rubric.assignmentId) {
+      const hasApproved = await Evaluation.exists({
+        assignmentId: rubric.assignmentId._id || rubric.assignmentId,
+        status: 'approved',
+      })
+      if (hasApproved) {
+        return fail(res, 409, 'Cannot modify a rubric after finalized evaluations exist for its assignment')
+      }
+    }
     const body = req.body || {}
     const payload = rubricPayload(body, rubric.createdBy || req.user.userId)
     const validationError = validateCriteria(payload?.criteria)
@@ -216,6 +232,7 @@ async function updateRubricById(req, res) {
     if (payload.title !== undefined) rubric.title = payload.title
     if (payload.description !== undefined) rubric.description = payload.description
     if (payload.status !== undefined) rubric.status = payload.status
+    if (payload.scoringPrecision !== undefined) rubric.scoringPrecision = payload.scoringPrecision
     rubric.criteria = payload.criteria
     rubric.totalMarks = payload.totalMarks
     rubric.totalWeightage = payload.totalWeightage
@@ -263,6 +280,19 @@ async function deleteRubricById(req, res) {
     if (result.error) return fail(res, result.error[0], result.error[1])
 
     const rubricId = result.rubric._id
+    const linkedAssignments = await Assignment.find({
+      $or: [{ rubricId }, ...(result.rubric.assignmentId ? [{ _id: result.rubric.assignmentId._id || result.rubric.assignmentId }] : [])],
+    }).select('_id')
+    const linkedAsgIds = linkedAssignments.map((a) => a._id)
+    if (linkedAsgIds.length > 0) {
+      const hasApproved = await Evaluation.exists({
+        assignmentId: { $in: linkedAsgIds },
+        status: 'approved',
+      })
+      if (hasApproved) {
+        return fail(res, 409, 'Cannot delete a rubric linked to finalized evaluations')
+      }
+    }
     await Assignment.updateMany({ rubricId }, { $set: { rubricId: null } })
     await result.rubric.deleteOne()
     return ok(res, 200, { message: 'Rubric deleted' })
@@ -278,6 +308,11 @@ async function updateRubric(req, res) {
     const rubric = await Rubric.findOne({ assignmentId: result.assignment._id })
     if (!rubric) return fail(res, 404, 'Rubric not found')
 
+    const hasApproved = await Evaluation.exists({ assignmentId: result.assignment._id, status: 'approved' })
+    if (hasApproved) {
+      return fail(res, 409, 'Cannot modify a rubric after finalized evaluations exist for this assignment')
+    }
+
     const payload = rubricPayload(req.body || {}, rubric.createdBy || req.user.userId)
     const validationError = validateCriteria(payload?.criteria)
     if (validationError) return fail(res, 400, validationError)
@@ -285,6 +320,7 @@ async function updateRubric(req, res) {
     rubric.criteria = payload.criteria
     rubric.totalMarks = payload.totalMarks
     rubric.totalWeightage = payload.totalWeightage
+    if (payload.scoringPrecision !== undefined) rubric.scoringPrecision = payload.scoringPrecision
     await rubric.save()
     return ok(res, 200, rubric)
   } catch (error) {
@@ -298,6 +334,11 @@ async function deleteRubric(req, res) {
     if (result.error) return fail(res, result.error[0], result.error[1])
     const rubric = await Rubric.findOne({ assignmentId: result.assignment._id })
     if (!rubric) return fail(res, 404, 'Rubric not found')
+
+    const hasApproved = await Evaluation.exists({ assignmentId: result.assignment._id, status: 'approved' })
+    if (hasApproved) {
+      return fail(res, 409, 'Cannot delete a rubric after finalized evaluations exist for this assignment')
+    }
 
     await rubric.deleteOne()
     return ok(res, 200, { message: 'Rubric deleted' })

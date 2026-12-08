@@ -59,6 +59,11 @@ const rubricSchema = new mongoose.Schema(
       type: Number,
       min: [0, 'totalMarks cannot be negative'],
     },
+    scoringPrecision: {
+      type: String,
+      enum: ['integer', 'half', 'decimal'],
+      default: 'integer',
+    },
     totalWeightage: {
       type: Number,
       min: [0, 'totalWeightage cannot be negative'],
@@ -76,7 +81,10 @@ const rubricSchema = new mongoose.Schema(
   { timestamps: true },
 )
 
-rubricSchema.index({ assignmentId: 1 })
+rubricSchema.index(
+  { assignmentId: 1 },
+  { unique: true, partialFilterExpression: { assignmentId: { $type: 'objectId' } } },
+)
 rubricSchema.index({ createdBy: 1 })
 
 module.exports = mongoose.model('Rubric', rubricSchema)

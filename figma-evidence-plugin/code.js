@@ -118,20 +118,31 @@ async function extractDocumentEvidence() {
   const instances = []
   const prototypeConnections = []
   const nodes = []
-  const exportCandidates = []
+  const rawExportCandidates = []
+  const spacingSet = new Set()
+  const paddingPatterns = new Set()
+  const alignmentSet = new Set()
+  const sizingSet = new Set()
+  const observedSizesSet = new Set()
 
   let totalNodesScanned = 0
   let totalTextNodesCount = 0
   let autoLayoutFrameCount = 0
   let meaningfulFramesCount = 0
   let truncated = false
+  let omittedNodesCount = 0
+  let maxDepthReached = 0
+  let truncatedPrototypeConnections = false
   let mixedTypographyCount = 0
+  let unstyledTextCount = 0
 
-  function visit(node, depth, pageName) {
+  function visit(node, depth, pageName, parentType) {
     if (!node) return
     totalNodesScanned += 1
+    if (depth > maxDepthReached) maxDepthReached = depth
     if (nodes.length >= MAX_NODES) {
       truncated = true
+      omittedNodesCount += 1
       return
     }
 
@@ -154,16 +165,36 @@ async function extractDocumentEvidence() {
 
     if ('layoutMode' in node && node.layoutMode && node.layoutMode !== 'NONE') {
       autoLayoutFrameCount += 1
+      const itemSpacing = Number.isFinite(node.itemSpacing) ? node.itemSpacing : 0
+      const paddingTop = Number.isFinite(node.paddingTop) ? node.paddingTop : 0
+      const paddingRight = Number.isFinite(node.paddingRight) ? node.paddingRight : 0
+      const paddingBottom = Number.isFinite(node.paddingBottom) ? node.paddingBottom : 0
+      const paddingLeft = Number.isFinite(node.paddingLeft) ? node.paddingLeft : 0
+      const primaryAxisAlignItems = node.primaryAxisAlignItems || null
+      const counterAxisAlignItems = node.counterAxisAlignItems || null
+      const layoutSizingHorizontal = typeof node.layoutSizingHorizontal === 'string' ? node.layoutSizingHorizontal : null
+      const layoutSizingVertical = typeof node.layoutSizingVertical === 'string' ? node.layoutSizingVertical : null
+
       nodeEntry.layout = {
         mode: node.layoutMode,
-        itemSpacing: Number.isFinite(node.itemSpacing) ? node.itemSpacing : 0,
-        paddingTop: Number.isFinite(node.paddingTop) ? node.paddingTop : 0,
-        paddingRight: Number.isFinite(node.paddingRight) ? node.paddingRight : 0,
-        paddingBottom: Number.isFinite(node.paddingBottom) ? node.paddingBottom : 0,
-        paddingLeft: Number.isFinite(node.paddingLeft) ? node.paddingLeft : 0,
-        primaryAxisAlignItems: node.primaryAxisAlignItems || null,
-        counterAxisAlignItems: node.counterAxisAlignItems || null,
+        itemSpacing,
+        paddingTop,
+        paddingRight,
+        paddingBottom,
+        paddingLeft,
+        primaryAxisAlignItems,
+        counterAxisAlignItems,
         layoutWrap: node.layoutWrap || null,
+        layoutSizingHorizontal,
+        layoutSizingVertical,
+      }
+      spacingSet.add(itemSpacing)
+      paddingPatterns.add(`${paddingTop}/${paddingRight}/${paddingBottom}/${paddingLeft}`)
+      if (primaryAxisAlignItems || counterAxisAlignItems) {
+        alignmentSet.add(`${primaryAxisAlignItems || '-'}:${counterAxisAlignItems || '-'}`)
+      }
+      if (layoutSizingHorizontal || layoutSizingVertical) {
+        sizingSet.add(`${layoutSizingHorizontal || '-'}:${layoutSizingVertical || '-'}`)
       }
     }
 
@@ -191,13 +222,20 @@ async function extractDocumentEvidence() {
         })
       }
       if (
-        depth === 1 &&
-        exportCandidates.length < MAX_EXPORT_SCREENS &&
         nodeEntry.dimensions &&
         nodeEntry.dimensions.width >= 100 &&
-        nodeEntry.dimensions.height >= 100
+        nodeEntry.dimensions.height >= 100 &&
+        rawExportCandidates.length < 40
       ) {
-        exportCandidates.push(node)
+        rawExportCandidates.push({
+          node,
+          depth,
+          parentType,
+          type: node.type,
+          name: nodeEntry.name,
+          dimensions: nodeEntry.dimensions,
+          childCount: Array.isArray(node.children) ? node.children.length : 0,
+        })
       }
     } else if (node.type === 'COMPONENT' || node.type === 'COMPONENT_SET') {
       let variantProps = null
@@ -239,6 +277,14 @@ async function extractDocumentEvidence() {
       const fn = safeFontName(node.fontName)
       const fs = node.fontSize !== figma.mixed && Number.isFinite(node.fontSize) ? node.fontSize : null
       const lh = safeLineHeight(node.lineHeight)
+      const ls =
+        node.letterSpacing && node.letterSpacing !== figma.mixed && typeof node.letterSpacing === 'object'
+          ? { value: node.letterSpacing.value, unit: node.letterSpacing.unit }
+          : null
+      const textAlignHorizontal = typeof node.textAlignHorizontal === 'string' ? node.textAlignHorizontal : null
+      const textStyleId = typeof node.textStyleId === 'string' && node.textStyleId ? node.textStyleId : null
+      if (!textStyleId) unstyledTextCount += 1
+      if (fs !== null) observedSizesSet.add(fs)
       if (node.fontName === figma.mixed || node.fontSize === figma.mixed) {
         mixedTypographyCount += 1
       }
@@ -250,6 +296,9 @@ async function extractDocumentEvidence() {
             fontStyle: fn ? fn.style : null,
             fontSize: fs,
             lineHeight: lh,
+            letterSpacing: ls,
+            textAlignHorizontal,
+            textStyleId,
           })
         }
       }
@@ -259,6 +308,7 @@ async function extractDocumentEvidence() {
     if (reactions.length > 0) {
       for (const r of reactions) {
         if (prototypeConnections.length < 80) prototypeConnections.push(r)
+        else truncatedPrototypeConnections = true
       }
       nodeEntry.reactionCount = reactions.length
     }
@@ -267,7 +317,7 @@ async function extractDocumentEvidence() {
 
     if (depth < MAX_DEPTH && 'children' in node && Array.isArray(node.children)) {
       for (const child of node.children) {
-        visit(child, depth + 1, pageName)
+        visit(child, depth + 1, pageName, node.type)
         if (truncated) break
       }
     }
@@ -277,12 +327,35 @@ async function extractDocumentEvidence() {
     const pageName = page.name || 'Page'
     if (Array.isArray(page.children)) {
       for (const child of page.children) {
-        visit(child, 1, pageName)
+        visit(child, 1, pageName, 'CANVAS')
         if (truncated) break
       }
     }
     if (truncated) break
   }
+
+  const isFigJam = figma.editorType === 'figjam'
+  const scoredCandidates = rawExportCandidates
+    .map((c) => {
+      let score = 0
+      const w = c.dimensions.width
+      const h = c.dimensions.height
+      const isScreenSized = w >= 280 && h >= 400
+      if (c.type === 'FRAME') score += 30
+      if (!isFigJam && c.type === 'SECTION') score -= 40
+      if (isFigJam && c.type === 'SECTION') score += 20
+      if (c.depth === 1) score += 20
+      if (c.depth === 2 && c.parentType === 'SECTION') score += 18
+      if (isScreenSized) score += 25
+      if (c.childCount > 0) score += 15
+      if (/^(frame|screen|page|section)\s*\d*$/i.test(c.name || '')) score -= 5
+      return { ...c, score }
+    })
+    .sort((a, b) => b.score - a.score)
+
+  const selectedCandidates = scoredCandidates.slice(0, MAX_EXPORT_SCREENS)
+  const omittedCandidates = scoredCandidates.slice(MAX_EXPORT_SCREENS)
+  const exportCandidates = selectedCandidates.map((c) => c.node)
 
   if (mixedTypographyCount > 0) {
     unsupportedProperties.push(
@@ -355,9 +428,37 @@ async function extractDocumentEvidence() {
         uniqueColorCount: colorSet.size,
         colors: Array.from(colorSet).slice(0, 30),
         typography: Array.from(typographyMap.values()),
+        typographySummary: {
+          uniqueStylesCount: typographyMap.size,
+          observedSizes: Array.from(observedSizesSet).sort((a, b) => b - a).slice(0, 15),
+          hasHeadingBodyHierarchy: observedSizesSet.size >= 2,
+          unstyledEntriesCount: unstyledTextCount,
+        },
+        layoutSummary: {
+          autoLayoutFrameCount,
+          observedSpacingValues: Array.from(spacingSet).slice(0, 15),
+          observedPaddingPatterns: Array.from(paddingPatterns).slice(0, 15),
+          observedAlignments: Array.from(alignmentSet).slice(0, 10),
+          observedSizingModes: Array.from(sizingSet).slice(0, 10),
+        },
         textSamples,
         isEmptyArtifact,
         truncated,
+        truncatedPrototypeConnections,
+        coverageTelemetry: {
+          totalNodesScanned,
+          nodesRetained: nodes.length,
+          omittedNodesCount,
+          maxDepthReached,
+          truncated,
+          primaryScreenCandidatesCount: scoredCandidates.length,
+          selectedScreenCandidates: selectedCandidates.map((c) => ({ id: c.node.id, name: c.name })),
+          omittedScreenCandidates: omittedCandidates.map((c) => ({ id: c.node.id, name: c.name })),
+          renderedImagesCount: screenshots.length,
+          visualCoveragePartial: omittedCandidates.length > 0 || screenshots.length < selectedCandidates.length,
+          extractedPrototypeConnections: prototypeConnections.length,
+          truncatedPrototypeConnections,
+        },
       },
       frames,
       components,

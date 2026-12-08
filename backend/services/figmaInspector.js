@@ -21,8 +21,10 @@ const DEFAULT_MAX_DEPTH = 4
 const DEFAULT_MAX_ITEMS = 200
 const DEFAULT_MAX_TEXT_LENGTH = 200
 const DEFAULT_MAX_NAME_LENGTH = 100
-const MAX_RENDER_CANDIDATES = 3
-const MAX_IMAGE_BYTES = 1200000
+const MAX_RENDER_CANDIDATES = 4
+const MAX_RENDERED_IMAGES = 4
+const MAX_IMAGE_BYTES = 2400000
+const MAX_PROTOTYPE_SAMPLES = 25
 
 const ARTIFACT_INSPECTION_STATES = {
   VERIFIED_CONTENT: 'VERIFIED_CONTENT',
@@ -88,6 +90,10 @@ function extractLayout(node) {
     paddingLeft: Number.isFinite(Number(node.paddingLeft)) ? Number(node.paddingLeft) : 0,
     primaryAxisAlign: node.primaryAxisAlignItems || 'MIN',
     counterAxisAlign: node.counterAxisAlignItems || 'MIN',
+    layoutSizingHorizontal: node.layoutSizingHorizontal || null,
+    layoutSizingVertical: node.layoutSizingVertical || null,
+    layoutWrap: node.layoutWrap || null,
+    constraints: node.constraints ? { horizontal: node.constraints.horizontal || null, vertical: node.constraints.vertical || null } : null,
   }
 }
 
@@ -95,12 +101,26 @@ function extractTypography(node) {
   if (node.type !== 'TEXT' || !node.style || typeof node.style !== 'object') return null
 
   const s = node.style
+  let textColor = null
+  if (Array.isArray(node.fills)) {
+    for (const f of node.fills) {
+      const hex = extractHexColor(f)
+      if (hex) {
+        textColor = hex
+        break
+      }
+    }
+  }
   return {
     fontFamily: typeof s.fontFamily === 'string' ? s.fontFamily.slice(0, 100) : null,
     fontSize: Number.isFinite(Number(s.fontSize)) ? Number(s.fontSize) : null,
     fontWeight: Number.isFinite(Number(s.fontWeight)) ? Number(s.fontWeight) : null,
     lineHeightPx: Number.isFinite(Number(s.lineHeightPx)) ? Math.round(Number(s.lineHeightPx) * 100) / 100 : null,
+    letterSpacing: Number.isFinite(Number(s.letterSpacing)) ? Math.round(Number(s.letterSpacing) * 100) / 100 : null,
     textAlignHorizontal: typeof s.textAlignHorizontal === 'string' ? s.textAlignHorizontal : null,
+    textCase: typeof s.textCase === 'string' ? s.textCase : null,
+    textStyleId: node.styles?.text ? String(node.styles.text) : null,
+    textColor,
   }
 }
 
@@ -120,27 +140,132 @@ function extractPrototypeInteractions(node) {
   const interactions = []
   if (node.transitionNodeID) {
     interactions.push({
+      sourceNodeId: node.id ? String(node.id) : null,
       trigger: 'ON_CLICK',
+      actionType: 'NODE',
+      navigationType: 'NAVIGATE',
       destinationNodeId: String(node.transitionNodeID),
       transitionType: node.transitionDuration ? `DURATION_${node.transitionDuration}` : 'TRANSITION',
+      easing: node.transitionEasing || null,
+      duration: Number.isFinite(Number(node.transitionDuration)) ? Number(node.transitionDuration) : null,
     })
   }
   if (Array.isArray(node.reactions)) {
     for (const r of node.reactions) {
       if (!r || typeof r !== 'object') continue
-      const dest = r.action?.destinationId || r.actions?.[0]?.destinationId || null
-      const nav = r.action?.navigation || r.actions?.[0]?.navigation || null
+      const act = r.action || r.actions?.[0] || {}
+      const dest = act.destinationId || null
+      const nav = act.navigation || null
       const trig = r.trigger?.type || 'INTERACTION'
-      if (dest || nav || trig) {
+      const trans = act.transition || {}
+      if (dest || nav || trig || act.type) {
         interactions.push({
+          sourceNodeId: node.id ? String(node.id) : null,
           trigger: String(trig),
+          actionType: act.type ? String(act.type) : (dest ? 'NODE' : null),
+          navigationType: nav ? String(nav) : null,
           destinationNodeId: dest ? String(dest) : null,
-          transitionType: nav ? String(nav) : null,
+          transitionType: trans.type ? String(trans.type) : (nav ? String(nav) : null),
+          easing: trans.easing?.type ? String(trans.easing.type) : null,
+          duration: Number.isFinite(Number(trans.duration)) ? Math.round(Number(trans.duration) * 1000) / 1000 : null,
         })
       }
     }
   }
   return interactions
+}
+
+function isScreenLikeDimensions(dim) {
+  if (!dim) return false
+  const w = Number(dim.width) || 0
+  const h = Number(dim.height) || 0
+  const isMobileOrTablet = w >= 280 && w <= 1100 && h >= 420 && h <= 2400
+  const isDesktop = w >= 960 && w <= 2560 && h >= 540 && h <= 2400
+  return isMobileOrTablet || isDesktop
+}
+
+function selectPrimaryScreenCandidates({
+  candidates = [],
+  artifactKind = 'figma_design',
+  flowStartIds = new Set(),
+  protoDestIds = new Set(),
+  expectedScreenNames = [],
+  maxCandidates = MAX_RENDER_CANDIDATES,
+} = {}) {
+  if (artifactKind === 'figjam') {
+    const boardCandidates = candidates.filter((c) => c.meaningful && (c.type === 'SECTION' || c.type === 'CANVAS'))
+    const ordered = boardCandidates.length > 0 ? boardCandidates : candidates.filter((c) => c.meaningful)
+    const deduped = []
+    const seen = new Set()
+    for (const c of ordered) {
+      if (seen.has(c.id)) continue
+      seen.add(c.id)
+      deduped.push({ id: c.id, name: c.name, type: c.type, reason: 'figjam_meaningful_board_region' })
+    }
+    return {
+      selected: deduped.slice(0, maxCandidates),
+      omitted: deduped.slice(maxCandidates),
+    }
+  }
+
+  const expectedLower = (Array.isArray(expectedScreenNames) ? expectedScreenNames : []).map((s) => String(s).toLowerCase())
+  const hasSubstantiveFrames = candidates.some((c) => c.type === 'FRAME' && c.meaningful && !c.isEmpty)
+
+  const scored = candidates
+    .filter((c) => {
+      if (!c.id || !c.visible) return false
+      if (c.type === 'CANVAS') return false
+      if (hasSubstantiveFrames && c.isEmpty) return false
+      if (c.isComponentDefinition && hasSubstantiveFrames) return false
+      return true
+    })
+    .map((c) => {
+      let score = 0
+      const reasons = []
+      const isTopLevelFrame = c.type === 'FRAME' && c.depth === 2
+      const isSectionChildFrame = c.type === 'FRAME' && c.depth === 3 && c.parentType === 'SECTION'
+      if (isTopLevelFrame) { score += 50; reasons.push('top_level_frame') }
+      else if (isSectionChildFrame) { score += 48; reasons.push('section_screen_frame') }
+      else if (c.type === 'SECTION') { score -= 35; reasons.push('section_wrapper_deprioritized') }
+      else if (c.depth > 3) { score -= 25; reasons.push('nested_container_deprioritized') }
+
+      if (c.meaningful) { score += 20; reasons.push('meaningful_content') }
+      if (isScreenLikeDimensions(c.dimensions)) { score += 25; reasons.push('screen_dimensions') }
+      else if (c.dimensions && (c.dimensions.width < 200 || c.dimensions.height < 200)) {
+        score -= 30
+        reasons.push('small_component_or_card')
+      }
+      if (flowStartIds.has(c.id)) { score += 20; reasons.push('prototype_start') }
+      if (protoDestIds.has(c.id)) { score += 15; reasons.push('prototype_destination') }
+      if (c.hasAutoLayout) { score += 5 }
+      if (!DEFAULT_PLACEHOLDER_NAME_REGEX.test(c.name || '')) { score += 8 }
+      if (expectedLower.some((n) => (c.name || '').toLowerCase().includes(n))) {
+        score += 25
+        reasons.push('matches_required_screen')
+      }
+      return { ...c, score, reason: reasons.join(',') || 'structural_candidate' }
+    })
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+
+  const seen = new Set()
+  const unique = []
+  for (const item of scored) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    unique.push({
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      dimensions: item.dimensions || null,
+      reason: item.reason,
+      score: item.score,
+    })
+  }
+
+  return {
+    selected: unique.slice(0, maxCandidates),
+    omitted: unique.slice(maxCandidates),
+  }
 }
 
 function nodeHasAnyMeaningfulDescendant(node) {
@@ -186,7 +311,13 @@ function normalizeFigmaTree(rootNode, options = {}) {
   const textSamples = []
   const stickySamples = []
   const prototypeSamples = []
-  const renderCandidateIds = []
+  const screenCandidates = []
+  const flowStartIds = new Set()
+  const protoDestIds = new Set()
+  const spacingSet = new Set()
+  const alignmentSet = new Set()
+  const sizingSet = new Set()
+  const paddingPatterns = new Set()
   const styleKeys = Object.keys(options.styles || {})
 
   let totalNodesScanned = 0
@@ -210,7 +341,7 @@ function normalizeFigmaTree(rootNode, options = {}) {
   let imageFillCount = 0
   let truncated = false
 
-  function walk(node, depth, parentId = null) {
+  function walk(node, depth, parentId = null, parentType = null) {
     if (!node || typeof node !== 'object') return
     totalNodesScanned += 1
 
@@ -226,10 +357,26 @@ function normalizeFigmaTree(rootNode, options = {}) {
 
     if (type === 'CANVAS') {
       totalPagesCount += 1
+      if (Array.isArray(node.flowStartingPoints)) {
+        for (const fsp of node.flowStartingPoints) {
+          if (fsp?.nodeId) flowStartIds.add(String(fsp.nodeId))
+        }
+      }
       if (nodeHasAnyMeaningfulDescendant(node)) {
         nonEmptyPagesCount += 1
-        if (renderCandidateIds.length < MAX_RENDER_CANDIDATES && node.id) {
-          renderCandidateIds.push(String(node.id))
+        if (node.id) {
+          screenCandidates.push({
+            id: String(node.id),
+            name: nameStr || 'Page',
+            type,
+            depth,
+            parentType,
+            visible: isVisible,
+            meaningful: true,
+            isEmpty: false,
+            dimensions: extractDimensions(node),
+            order: screenCandidates.length,
+          })
         }
       }
     } else if (type === 'FRAME') {
@@ -240,24 +387,63 @@ function normalizeFigmaTree(rootNode, options = {}) {
       const meaningful = isVisible && (nodeHasAnyMeaningfulDescendant(node) || hasImageOrVectorFill(node))
       if (meaningful) {
         meaningfulFramesCount += 1
-        if (renderCandidateIds.length < MAX_RENDER_CANDIDATES && node.id) {
-          renderCandidateIds.push(String(node.id))
-        }
       } else {
         emptyPlaceholderFramesCount += 1
       }
+      if (node.id) {
+        screenCandidates.push({
+          id: String(node.id),
+          name: nameStr || 'Frame',
+          type,
+          depth,
+          parentType,
+          visible: isVisible,
+          meaningful,
+          isEmpty: !meaningful,
+          hasAutoLayout: Boolean(node.layoutMode && node.layoutMode !== 'NONE'),
+          dimensions: extractDimensions(node),
+          order: screenCandidates.length,
+        })
+      }
     } else if (type === 'SECTION') {
       totalSectionsCount += 1
-      if (nodeHasAnyMeaningfulDescendant(node)) {
+      const secMeaningful = nodeHasAnyMeaningfulDescendant(node)
+      if (secMeaningful) {
         meaningfulFramesCount += 1
-        if (renderCandidateIds.length < MAX_RENDER_CANDIDATES && node.id) {
-          renderCandidateIds.push(String(node.id))
-        }
+      }
+      if (node.id) {
+        screenCandidates.push({
+          id: String(node.id),
+          name: nameStr || 'Section',
+          type,
+          depth,
+          parentType,
+          visible: isVisible,
+          meaningful: secMeaningful,
+          isEmpty: !secMeaningful,
+          dimensions: extractDimensions(node),
+          order: screenCandidates.length,
+        })
       }
     } else if (type === 'TEXT') {
       totalTextNodesCount += 1
     } else if (type === 'COMPONENT' || type === 'INSTANCE' || type === 'COMPONENT_SET') {
       totalComponentsCount += 1
+      if ((type === 'COMPONENT' || type === 'COMPONENT_SET') && node.id) {
+        screenCandidates.push({
+          id: String(node.id),
+          name: nameStr || type,
+          type,
+          depth,
+          parentType,
+          visible: isVisible,
+          meaningful: true,
+          isEmpty: false,
+          isComponentDefinition: true,
+          dimensions: extractDimensions(node),
+          order: screenCandidates.length,
+        })
+      }
     } else if (type === 'STICKY') {
       stickyNotesCount += 1
     } else if (type === 'SHAPE_WITH_TEXT') {
@@ -284,12 +470,21 @@ function normalizeFigmaTree(rootNode, options = {}) {
     const interactions = extractPrototypeInteractions(node)
     if (interactions.length > 0) {
       prototypeConnectionCount += interactions.length
-      if (prototypeSamples.length < 10) {
-        prototypeSamples.push({
-          sourceName: nameStr.slice(0, 60) || type,
-          trigger: interactions[0].trigger,
-          destinationNodeId: interactions[0].destinationNodeId,
-        })
+      for (const inter of interactions) {
+        if (inter.destinationNodeId) protoDestIds.add(inter.destinationNodeId)
+        if (prototypeSamples.length < MAX_PROTOTYPE_SAMPLES) {
+          prototypeSamples.push({
+            sourceNodeId: inter.sourceNodeId,
+            sourceName: nameStr.slice(0, 60) || type,
+            trigger: inter.trigger,
+            actionType: inter.actionType,
+            navigationType: inter.navigationType,
+            destinationNodeId: inter.destinationNodeId,
+            transitionType: inter.transitionType,
+            easing: inter.easing,
+            duration: inter.duration,
+          })
+        }
       }
     }
 
@@ -338,6 +533,16 @@ function normalizeFigmaTree(rootNode, options = {}) {
       if (textSamples.length < 25) textSamples.push(textContent)
     }
 
+    const nodeLayout = extractLayout(node)
+    if (nodeLayout) {
+      spacingSet.add(nodeLayout.itemSpacing)
+      alignmentSet.add(`${nodeLayout.primaryAxisAlign}/${nodeLayout.counterAxisAlign}`)
+      if (nodeLayout.layoutSizingHorizontal || nodeLayout.layoutSizingVertical) {
+        sizingSet.add(`${nodeLayout.layoutSizingHorizontal || 'FIXED'}x${nodeLayout.layoutSizingVertical || 'FIXED'}`)
+      }
+      paddingPatterns.add(`${nodeLayout.paddingTop}-${nodeLayout.paddingRight}-${nodeLayout.paddingBottom}-${nodeLayout.paddingLeft}`)
+    }
+
     const entry = {
       id: String(node.id || `node-${items.length + 1}`),
       name: typeof node.name === 'string' ? node.name.slice(0, maxNameLength) : '',
@@ -346,7 +551,7 @@ function normalizeFigmaTree(rootNode, options = {}) {
       parentId,
       visible: isVisible,
       dimensions: extractDimensions(node),
-      layout: extractLayout(node),
+      layout: nodeLayout,
       colors: nodeColors,
     }
 
@@ -369,15 +574,17 @@ function normalizeFigmaTree(rootNode, options = {}) {
     items.push(entry)
 
     if (depth < maxDepth && children.length > 0) {
-      for (const child of children) {
+      for (let idx = 0; idx < children.length; idx += 1) {
         if (items.length >= maxItems) {
           truncated = true
+          totalNodesScanned += children.length - idx
           break
         }
-        walk(child, depth + 1, entry.id)
+        walk(children[idx], depth + 1, entry.id, type)
       }
     } else if (depth >= maxDepth && children.length > 0) {
       truncated = true
+      totalNodesScanned += children.length
     }
   }
 
@@ -418,13 +625,33 @@ function normalizeFigmaTree(rootNode, options = {}) {
 
   const isEmptyArtifact = meaningfulSignalCount === 0
 
+  const { selected: selectedScreens, omitted: omittedScreens } = selectPrimaryScreenCandidates({
+    candidates: screenCandidates,
+    artifactKind,
+    flowStartIds,
+    protoDestIds,
+    expectedScreenNames: options.expectedScreenNames || [],
+    maxCandidates: MAX_RENDER_CANDIDATES,
+  })
+  const renderCandidateIds = selectedScreens.map((s) => s.id)
+
+  const typoEntries = Array.from(typographyMap.values())
+  const observedSizes = Array.from(new Set(typoEntries.map((t) => t.fontSize).filter((s) => Number.isFinite(s)))).sort((a, b) => b - a)
+  const unstyledTextCount = typoEntries.filter((t) => !t.textStyleId).length
+  const maxDepthReached = items.reduce((max, i) => Math.max(max, i.depth), 0)
+  const omittedNodesCount = Math.max(0, totalNodesScanned - items.length)
+  const truncatedPrototypeConnections = Math.max(0, prototypeConnectionCount - prototypeSamples.length)
+
   return {
     nodes: items,
-    renderCandidateIds: renderCandidateIds.slice(0, MAX_RENDER_CANDIDATES),
+    renderCandidateIds,
+    selectedScreenCandidates: selectedScreens,
+    omittedScreenCandidates: omittedScreens,
     summary: {
       artifactKind,
       totalNodesScanned,
       nodesRetained: items.length,
+      omittedNodesCount,
       totalPagesCount,
       nonEmptyPagesCount,
       totalFramesCount,
@@ -432,6 +659,13 @@ function normalizeFigmaTree(rootNode, options = {}) {
       emptyPlaceholderFramesCount,
       totalSectionsCount,
       autoLayoutFrameCount,
+      layoutSummary: {
+        autoLayoutFrameCount,
+        observedSpacingValues: Array.from(spacingSet).slice(0, 15),
+        observedPaddingPatterns: Array.from(paddingPatterns).slice(0, 15),
+        observedAlignments: Array.from(alignmentSet).slice(0, 10),
+        observedSizingModes: Array.from(sizingSet).slice(0, 10),
+      },
       totalTextNodesCount,
       nonEmptyTextCount,
       substantiveTextCount,
@@ -447,16 +681,37 @@ function normalizeFigmaTree(rootNode, options = {}) {
       diagramsAndMediaCount,
       prototypeConnectionCount,
       prototypeSamples,
+      truncatedPrototypeConnections,
+      flowStartingPointIds: Array.from(flowStartIds),
       graphicNodesCount,
       imageFillCount,
       stylesCount: styleKeys.length,
       uniqueColorCount: uniqueColors.size,
       colors: Array.from(uniqueColors),
-      typography: Array.from(typographyMap.values()),
+      typography: typoEntries,
+      typographySummary: {
+        uniqueStylesCount: typoEntries.length,
+        observedSizes,
+        hasHeadingBodyHierarchy: observedSizes.length >= 2,
+        unstyledEntriesCount: unstyledTextCount,
+      },
       meaningfulSignalCount,
       isEmptyArtifact,
-      maxDepthReached: items.reduce((max, i) => Math.max(max, i.depth), 0),
+      maxDepthReached,
       truncated,
+      coverageTelemetry: {
+        totalNodesScanned,
+        nodesRetained: items.length,
+        omittedNodesCount,
+        maxDepthReached,
+        truncated,
+        primaryScreenCandidatesCount: selectedScreens.length + omittedScreens.length,
+        selectedScreenCandidates: selectedScreens,
+        omittedScreenCandidates: omittedScreens,
+        visualCoveragePartial: omittedScreens.length > 0,
+        extractedPrototypeConnections: prototypeSamples.length,
+        truncatedPrototypeConnections,
+      },
     },
   }
 }
@@ -490,14 +745,19 @@ async function fetchRenderedArtifactImages(fileKey, nodeIds, token, { fetchImpl,
     const imagesMap = json?.images && typeof json.images === 'object' ? json.images : {}
 
     const rendered = []
+    const seenHashes = new Set()
     let totalBytes = 0
 
-    for (const [nodeId, imageUrl] of Object.entries(imagesMap)) {
-      if (!imageUrl || typeof imageUrl !== 'string' || rendered.length >= 2) continue
+    for (const nodeId of nodeIds.slice(0, MAX_RENDER_CANDIDATES)) {
+      const imageUrl = imagesMap[nodeId]
+      if (!imageUrl || typeof imageUrl !== 'string' || rendered.length >= MAX_RENDERED_IMAGES) continue
       const imgRes = await fetchFn(imageUrl, { method: 'GET', signal: controller.signal })
       if (!imgRes?.ok || typeof imgRes.arrayBuffer !== 'function') continue
       const buf = Buffer.from(await imgRes.arrayBuffer())
       if (buf.length === 0 || totalBytes + buf.length > MAX_IMAGE_BYTES) continue
+      const sig = `${buf.length}:${buf.subarray(0, 64).toString('base64')}`
+      if (seenHashes.has(sig)) continue
+      seenHashes.add(sig)
       totalBytes += buf.length
       rendered.push({
         nodeId,
@@ -745,6 +1005,12 @@ async function inspectFigmaDesign(designUrl, options = {}) {
       fetchImpl: fetchFn,
       timeoutMs: Math.min(timeoutMs, 8000),
     })
+    if (normalized.summary.coverageTelemetry) {
+      normalized.summary.coverageTelemetry.renderedImagesCount = renderedImages.length
+      if (renderedImages.length < normalized.renderCandidateIds.length) {
+        normalized.summary.coverageTelemetry.visualCoveragePartial = true
+      }
+    }
   }
 
   const liveResult = {
@@ -853,5 +1119,6 @@ module.exports = {
   fetchRenderedArtifactImages,
   inspectFigmaDesign,
   normalizeFigmaTree,
+  selectPrimaryScreenCandidates,
   testFigmaConnection,
 }

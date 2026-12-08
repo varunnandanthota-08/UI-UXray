@@ -96,7 +96,14 @@ apiClient.interceptors.response.use(
     } else if (status === 422) {
       userMessage = backendMsg || 'Validation error in submission payload.';
     } else if (status === 429) {
-      userMessage = 'Too many requests. Please slow down and try again shortly.';
+      const rawRetry = error.response?.data?.retryAfterSeconds ?? error.response?.headers?.['retry-after'];
+      const retrySec = Number(rawRetry);
+      if (Number.isFinite(retrySec) && retrySec > 0) {
+        error.retryAfterSeconds = Math.ceil(retrySec);
+        userMessage = `${backendMsg || 'Too many requests.'} Please wait ${error.retryAfterSeconds}s and try again.`;
+      } else {
+        userMessage = backendMsg || 'Too many requests. Please slow down and try again shortly.';
+      }
     } else if (status >= 500) {
       userMessage = backendMsg || 'The server encountered an internal error. Falling back to local offline workspace.';
     }

@@ -12,6 +12,7 @@ import { evaluationApi } from '../../api/evaluationApi';
 import { assignmentApi } from '../../api/assignmentApi';
 import { rubricApi } from '../../api/rubricApi';
 import { isDemoSession } from '../../api/facilitatorApi';
+import { computeEvaluationAverageSummary, resolveEvaluationMaxScore } from '../../utils/analyticsHelpers';
 import { CANONICAL_COURSES } from '../../data/curriculum';
 import { 
   getFacilitatorEvaluations, 
@@ -132,10 +133,8 @@ export const FacilitatorEvaluations = () => {
   const reEvalRequestedCount = evaluations.filter(e => e.status === 'RE_EVALUATION_REQUESTED' || e.reEvaluation?.status === 'REQUESTED').length;
   const reEvaluatedCount = evaluations.filter(e => e.status === 'RE_EVALUATED').length;
 
-  const averageScore = useMemo(() => {
-    if (evaluations.length === 0) return 0;
-    const sum = evaluations.reduce((acc, e) => acc + (Number(e.score) || 0), 0);
-    return Math.round((sum / evaluations.length) * 10) / 10;
+  const averageScoreSummary = useMemo(() => {
+    return computeEvaluationAverageSummary(evaluations);
   }, [evaluations]);
 
   // Active re-evaluation requests list
@@ -248,7 +247,12 @@ export const FacilitatorEvaluations = () => {
         />
         <KpiCard
           label="Average Score"
-          value={totalCount > 0 ? `${averageScore} / 20` : '—'}
+          value={averageScoreSummary.averagePercent !== null ? `${averageScoreSummary.averagePercent}%` : 'Unavailable'}
+          sublabel={
+            averageScoreSummary.validCount > 0
+              ? `Across ${averageScoreSummary.validCount} scored`
+              : 'No valid scores'
+          }
           valueClassName="text-brand-blue"
           isLoading={isLoading}
         />
@@ -568,15 +572,30 @@ export const FacilitatorEvaluations = () => {
 
                       {/* Score & Percentage */}
                       <td className="py-4 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
-                          <Award className="w-4 h-4 text-brand-blue" />
-                          <span className="font-bold text-brand-text-primary text-xs">
-                            {ev.score} / {ev.maxScore || 20}
-                          </span>
-                          <span className="text-[11px] text-brand-text-secondary font-medium">
-                            ({ev.percentage || Math.round((ev.score / (ev.maxScore || 20)) * 100)}%)
-                          </span>
-                        </div>
+                        {(() => {
+                          const resolvedMax = resolveEvaluationMaxScore(ev);
+                          const hasValidScore = ev.score !== null && ev.score !== undefined && Number.isFinite(Number(ev.score));
+                          const pct =
+                            ev.percentage ??
+                            (hasValidScore && resolvedMax ? Math.round((Number(ev.score) / resolvedMax) * 100) : null);
+                          return (
+                            <div className="flex items-center gap-1.5">
+                              <Award className="w-4 h-4 text-brand-blue" />
+                              <span className="font-bold text-brand-text-primary text-xs">
+                                {hasValidScore
+                                  ? resolvedMax
+                                    ? `${ev.score} / ${resolvedMax}`
+                                    : `${ev.score} pts`
+                                  : 'Unavailable'}
+                              </span>
+                              {pct !== null && (
+                                <span className="text-[11px] text-brand-text-secondary font-medium">
+                                  ({pct}%)
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Audit Status & Versions */}
@@ -715,10 +734,23 @@ export const FacilitatorEvaluations = () => {
                       <span className="text-[10px] font-bold uppercase tracking-wider text-brand-text-secondary block">
                         Final Score
                       </span>
-                      <span className="text-base font-black text-brand-blue flex items-center gap-1.5 mt-0.5">
-                        <Award className="w-4 h-4" />
-                        {ev.score} / {ev.maxScore || 20} pts ({ev.percentage || Math.round((ev.score / (ev.maxScore || 20)) * 100)}%)
-                      </span>
+                      {(() => {
+                        const resolvedMax = resolveEvaluationMaxScore(ev);
+                        const hasValidScore = ev.score !== null && ev.score !== undefined && Number.isFinite(Number(ev.score));
+                        const pct =
+                          ev.percentage ??
+                          (hasValidScore && resolvedMax ? Math.round((Number(ev.score) / resolvedMax) * 100) : null);
+                        return (
+                          <span className="text-base font-black text-brand-blue flex items-center gap-1.5 mt-0.5">
+                            <Award className="w-4 h-4" />
+                            {hasValidScore
+                              ? resolvedMax
+                                ? `${ev.score} / ${resolvedMax} pts${pct !== null ? ` (${pct}%)` : ''}`
+                                : `${ev.score} pts (Max unavailable)`
+                              : 'Unavailable'}
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {versionsCount > 1 && (

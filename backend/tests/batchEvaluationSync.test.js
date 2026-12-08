@@ -1,5 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const mongoose = require('mongoose')
 const fs = require('node:fs')
 const path = require('node:path')
 
@@ -184,10 +185,14 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
       batchFindById: BatchEvaluation.findById,
       inspectFigma: figmaInspector.inspectFigmaDesign,
       prepareDraft: evaluationPreparer.prepareEvaluationDraft,
+      readyState: Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState'),
+      startSession: mongoose.startSession,
     }
 
     try {
       db.isDatabaseConnected = () => true
+      Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true, writable: true })
+      mongoose.startSession = async () => ({ withTransaction: async (fn) => fn(), endSession: async () => {} })
 
       const assignmentDoc = {
         _id: assignmentId,
@@ -294,9 +299,10 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
       Evaluation.findOne = async (query = {}) =>
         evaluationsStore.find((e) => String(e.submissionId) === String(query.submissionId)) || null
       Evaluation.create = async (payload) => {
+        const input = Array.isArray(payload) ? payload[0] : payload
         const doc = {
           _id: `eval-${evaluationsStore.length + 1}`,
-          ...payload,
+          ...input,
           save: async function save() { return this },
         }
         evaluationsStore.push(doc)
@@ -351,7 +357,7 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
         { params: { id: batchRecord._id }, user: { userId: facilitatorId }, body: { submissionId: sIds[0] } },
         finalizedRes
       )
-      assert.equal(finalizedRes.statusCode, 200)
+      assert.equal(finalizedRes.statusCode, 200, JSON.stringify(finalizedRes.body))
       assert.equal(aiCallCount, 0)
       assert.equal(finalizedRes.body.data.items.find((i) => i.submissionId === sIds[0]).derivedStatus, 'FINALIZED')
 
@@ -407,15 +413,21 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
       BatchEvaluation.findById = orig.batchFindById
       figmaInspector.inspectFigmaDesign = orig.inspectFigma
       evaluationPreparer.prepareEvaluationDraft = orig.prepareDraft
+      if (orig.readyState) Object.defineProperty(mongoose.connection, 'readyState', orig.readyState)
+      mongoose.startSession = orig.startSession
     }
   })
 
   await t.test('4. evaluationController blocks overwriting approved evals, blocks student access to draft evals, and syncs Submission.status on finalize', async () => {
+    const mongoose = require('mongoose')
     const orig = {
       isDb: db.isDatabaseConnected,
+      readyState: Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState'),
+      startSession: mongoose.startSession,
       subFindById: Submission.findById,
       subUpdateOne: Submission.updateOne,
       asgFindById: Assignment.findById,
+      rubricFindOne: Rubric.findOne,
       evalFindOne: Evaluation.findOne,
       evalFindById: Evaluation.findById,
       evalExists: Evaluation.exists,
@@ -424,6 +436,13 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
 
     try {
       db.isDatabaseConnected = () => true
+      Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true })
+      mongoose.startSession = async () => ({
+        async withTransaction(fn) {
+          await fn({ id: 'mock-session' })
+        },
+        async endSession() {},
+      })
       const subId = '60b8d295f1d5a80015bc6001'
       const studentUserId = '60b8d295f1d5a80015bc6002'
       const evalId = '60b8d295f1d5a80015bc6003'
@@ -495,6 +514,7 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
       assert.equal(overwriteRes.statusCode, 409)
 
       // createEvaluation approving evaluation syncs Submission.status -> evaluated
+      Rubric.findOne = async () => ({ criteria: [{ _id: 'c1', name: 'Design', maxMarks: 20, weightage: 100 }] })
       Evaluation.findOne = () => makeChain(null)
       Evaluation.exists = async () => null
       Evaluation.create = async (payload) => ({ _id: evalId, ...payload })
@@ -503,7 +523,12 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
         {
           params: { submissionId: subId },
           user: { userId: facilitatorId, role: 'facilitator' },
-          body: { status: 'approved', finalMarks: 19, facilitatorComments: 'Done' },
+          body: {
+            status: 'approved',
+            finalMarks: 19,
+            facilitatorComments: 'Done',
+            criteriaResults: [{ criterionId: 'c1', awardedMarks: 19 }],
+          },
         },
         createEvalRes
       )
@@ -511,9 +536,12 @@ test('Batch Evaluation, Deduplication & Student Sync Suite', async (t) => {
       assert.equal(syncedStatus, 'evaluated')
     } finally {
       db.isDatabaseConnected = orig.isDb
+      if (orig.readyState) Object.defineProperty(mongoose.connection, 'readyState', orig.readyState)
+      mongoose.startSession = orig.startSession
       Submission.findById = orig.subFindById
       Submission.updateOne = orig.subUpdateOne
       Assignment.findById = orig.asgFindById
+      Rubric.findOne = orig.rubricFindOne
       Evaluation.findOne = orig.evalFindOne
       Evaluation.findById = orig.evalFindById
       Evaluation.exists = orig.evalExists

@@ -1,0 +1,40 @@
+{
+  "frozenAt": "2026-12-07T09:30:00Z",
+  "phase": "Phase 3E",
+  "promptVersion": "phase3d-calibrated-v1",
+  "primaryModel": "gemini-3.5-flash-lite",
+  "fallbackModel": "gemini-3.1-flash-lite",
+  "evidenceSchemaVersion": "phase3d-v1",
+  "scoringPolicy": "integer-default-configurable-half-decimal",
+  "generationConfig": {
+    "temperature": 0.2,
+    "responseMimeType": "application/json"
+  },
+  "retryAndTimeoutConfig": {
+    "timeoutMs": 25000,
+    "primaryTimeoutMsWithFallback": 15000,
+    "fallbackTimeoutMs": 45000,
+    "maxRetries": 2,
+    "retryDelayMs": 800
+  },
+  "extractionLimits": {
+    "restMaxRenderCandidates": 4,
+    "restMaxRenderedImages": 4,
+    "restMaxImageBytes": 2400000,
+    "restMaxPrototypeSamples": 25,
+    "pluginMaxDepth": 4,
+    "pluginMaxNodes": 220,
+    "pluginMaxExportScreens": 4
+  },
+  "acceptanceTargets": {
+    "normalizedMaeMaxPercent": 10,
+    "mae20MarkAssignmentMax": 2,
+    "relevanceMacroF1Min": 0.95,
+    "mandatoryDeliverableAccuracyMinPercent": 95,
+    "unsupportedFactualClaimsMax": 0,
+    "correctAbstentionUnassessablePercent": 100,
+    "invalidCriterionMarksMax": 0,
+    "repeatedRunStdDev20MarkMax": 1
+  },
+  "note": "Baseline-v1.json is preserved untouched. Dynamic promptContentHash and evaluatorImplementationFingerprint are computed at runtime by benchmarkHarness.computeEvaluatorFingerprints()."
+}

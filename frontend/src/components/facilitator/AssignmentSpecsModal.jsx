@@ -66,7 +66,7 @@ export const AssignmentSpecsModal = ({
         </div>
 
         {/* Content */}
-        <div className="p-6 md:p-8 space-y-6 overflow-y-auto flex-1 text-xs">
+        <div className="p-4 sm:p-5 md:p-6 space-y-4 sm:space-y-5 overflow-y-auto flex-1 text-xs">
           {/* Metadata bar */}
           <div className="p-4 bg-[#FBFBFA] rounded-2xl border border-brand-border flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-4">

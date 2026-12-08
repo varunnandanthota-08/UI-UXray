@@ -84,7 +84,7 @@ export const RubricInspectModal = ({
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 md:p-8 space-y-6 overflow-y-auto flex-1 text-xs">
+        <div className="p-4 sm:p-5 md:p-6 space-y-4 sm:space-y-5 overflow-y-auto flex-1 text-xs">
           {/* Facilitator Notice */}
           <div className="p-3.5 bg-blue-50/70 rounded-2xl border border-blue-200/80 flex items-center gap-3">
             <Info className="w-4 h-4 text-brand-blue shrink-0" />

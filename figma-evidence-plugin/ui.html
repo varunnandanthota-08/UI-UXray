@@ -220,8 +220,18 @@
 
         const lims = [...(msg.manifest.limitations || []), ...(msg.manifest.unsupportedProperties || [])];
         const limBox = document.getElementById('limitationsBox');
+        limBox.textContent = '';
         if (lims.length > 0) {
-          limBox.innerHTML = '<strong>Extraction Notes:</strong><ul>' + lims.map((l) => `<li>${l}</li>`).join('') + '</ul>';
+          const strong = document.createElement('strong');
+          strong.textContent = 'Extraction Notes:';
+          const ul = document.createElement('ul');
+          for (const l of lims) {
+            const li = document.createElement('li');
+            li.textContent = String(l);
+            ul.appendChild(li);
+          }
+          limBox.appendChild(strong);
+          limBox.appendChild(ul);
           limBox.style.display = 'block';
         } else {
           limBox.style.display = 'none';

@@ -91,7 +91,7 @@ export const SubmissionDetails = () => {
       </div>
 
       {/* Header Info */}
-      <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-soft flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1.5">
             <span className="text-xs font-mono font-bold text-brand-blue bg-brand-blue-light px-2.5 py-0.5 rounded-md">
@@ -129,7 +129,7 @@ export const SubmissionDetails = () => {
       />
 
       {/* Submitted Artifacts Overview */}
-      <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft space-y-4">
+      <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 md:p-6 shadow-soft space-y-4">
         <h3 className="text-sm font-bold text-brand-text-primary tracking-tight">
           Submitted Artifacts
         </h3>

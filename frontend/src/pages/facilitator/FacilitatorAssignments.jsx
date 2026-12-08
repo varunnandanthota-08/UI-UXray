@@ -38,6 +38,8 @@ export const FacilitatorAssignments = () => {
   const [isSpecsModalOpen, setIsSpecsModalOpen] = useState(false);
   const [editingAssignment, setEditingAssignment] = useState(null);
   const [viewingAssignment, setViewingAssignment] = useState(null);
+  const [deletingAssignmentId, setDeletingAssignmentId] = useState(null);
+  const [isDeletingAssignment, setIsDeletingAssignment] = useState(false);
 
   const currentCourse = CANONICAL_COURSES[0];
   const units = currentCourse?.units || [];
@@ -134,13 +136,21 @@ export const FacilitatorAssignments = () => {
     }
   };
 
-  const handleDeleteAssignment = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this assignment? This cannot be undone.')) return;
+  const handleDeleteAssignment = (id) => {
+    setDeletingAssignmentId(id);
+  };
+
+  const confirmDeleteAssignment = async () => {
+    if (!deletingAssignmentId || isDeletingAssignment) return;
+    setIsDeletingAssignment(true);
     try {
-      await assignmentApi.deleteAssignment(id);
-      setAssignments(prev => prev.filter(a => a.id !== id));
+      await assignmentApi.deleteAssignment(deletingAssignmentId);
+      setAssignments(prev => prev.filter(a => a.id !== deletingAssignmentId));
+      setDeletingAssignmentId(null);
     } catch (err) {
       setApiError(err.message || 'Failed to delete assignment');
+    } finally {
+      setIsDeletingAssignment(false);
     }
   };
 
@@ -276,17 +286,17 @@ export const FacilitatorAssignments = () => {
         </Card>
       ) : viewMode === 'TABLE' ? (
         /* TABLE VIEW */
-        <div className="w-full max-w-full bg-white rounded-3xl border border-brand-border shadow-soft overflow-hidden">
+        <Card className="w-full max-w-full !p-0 shadow-soft overflow-hidden">
           <div className="w-full overflow-x-auto">
-            <table className="w-full min-w-[860px] lg:table-fixed text-left border-collapse text-xs">
+            <table className="w-full min-w-[880px] text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-brand-border bg-[#FCFCFA] text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider">
-                  <th className="py-3 px-5 w-[35%]">Assignment &amp; Unit</th>
-                  <th className="py-3 px-4 w-[11%]">Status</th>
-                  <th className="py-3 px-4 w-[13%]">Due Date</th>
-                  <th className="py-3 px-4 w-[9%]">Marks</th>
-                  <th className="py-3 px-4 w-[16%]">Submission Progress</th>
-                  <th className="py-3 px-5 w-[16%] text-right">Actions</th>
+                  <th className="py-2.5 px-5 min-w-[260px]">Assignment &amp; Unit</th>
+                  <th className="py-2.5 px-4 min-w-[100px]">Status</th>
+                  <th className="py-2.5 px-4 min-w-[120px]">Due Date</th>
+                  <th className="py-2.5 px-4 min-w-[80px]">Marks</th>
+                  <th className="py-2.5 px-4 min-w-[140px]">Submission Progress</th>
+                  <th className="py-2.5 px-5 min-w-[160px] text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-brand-border/60">
@@ -457,7 +467,7 @@ export const FacilitatorAssignments = () => {
               </tbody>
             </table>
           </div>
-        </div>
+        </Card>
       ) : (
         /* CARDS VIEW */
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 md:gap-6">
@@ -606,6 +616,50 @@ export const FacilitatorAssignments = () => {
         assignment={viewingAssignment}
         onEdit={handleOpenEditModal}
       />
+
+      {/* Delete Assignment Confirmation Modal */}
+      {deletingAssignmentId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-assignment-title"
+            className="bg-white rounded-3xl border border-brand-border shadow-2xl w-full max-w-sm p-5 sm:p-6 space-y-4"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 id="delete-assignment-title" className="text-sm font-bold text-brand-text-primary">
+                  Delete Assignment?
+                </h3>
+                <p className="text-xs text-brand-text-secondary mt-0.5">
+                  This will permanently remove the assignment record.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={isDeletingAssignment}
+                onClick={() => setDeletingAssignmentId(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={isDeletingAssignment}
+                onClick={confirmDeleteAssignment}
+              >
+                {isDeletingAssignment ? 'Deleting...' : 'Delete'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

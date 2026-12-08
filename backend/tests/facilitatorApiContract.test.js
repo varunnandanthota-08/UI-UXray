@@ -3,6 +3,8 @@ const assert = require('node:assert')
 const express = require('express')
 const jwt = require('jsonwebtoken')
 const db = require('../config/db')
+const User = require('../models/User')
+const RevokedToken = require('../models/RevokedToken')
 const assignmentRoutes = require('../routes/assignmentRoutes')
 const evaluationRoutes = require('../routes/evaluationRoutes')
 const submissionRoutes = require('../routes/submissionRoutes')
@@ -61,6 +63,19 @@ async function withFallbackAuth(apiCall, mockCall) {
 
 test('Facilitator Authentication and Mock-ID Routing Suite', async (t) => {
   const origIsDatabaseConnected = db.isDatabaseConnected
+  const origUserFindById = User.findById
+  const origRevokedExists = RevokedToken.exists
+
+  User.findById = (id) => ({
+    select: async () => ({
+      _id: String(id),
+      role: 'facilitator',
+      isActive: true,
+      tokenVersion: 0,
+      enrolledCourseIds: ['course-uiux-101'],
+    }),
+  })
+  RevokedToken.exists = async () => false
 
   const app = express()
   app.use(express.json())
@@ -78,6 +93,8 @@ test('Facilitator Authentication and Mock-ID Routing Suite', async (t) => {
 
   t.after(() => {
     db.isDatabaseConnected = origIsDatabaseConnected
+    User.findById = origUserFindById
+    RevokedToken.exists = origRevokedExists
     server.close()
   })
 

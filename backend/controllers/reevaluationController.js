@@ -4,18 +4,31 @@ const ReevaluationRequest = require('../models/ReevaluationRequest')
 const Rubric = require('../models/Rubric')
 const Submission = require('../models/Submission')
 const { prepareReevaluationAdvisory } = require('../services/evaluationPreparer')
+const {
+  resolveHistoricalSnapshotCriteria,
+  validateAndApplyReevaluationRevision,
+} = require('../services/gradeValidationService')
+const { computeEvidenceRevision } = require('../services/evidenceRevisionService')
+const { withMongoTransaction } = require('../services/transactionHelper')
+const {
+  acquireProcessingLease,
+  releaseProcessingLease,
+  renewProcessingLease,
+  startLeaseHeartbeat,
+  verifyProcessingLease,
+} = require('../services/processingLeaseService')
 const { validateFigmaUrl } = require('../services/designUrlValidator')
 const figmaInspector = require('../services/figmaInspector')
 const figmaEvidenceCache = require('../services/figmaEvidenceCache')
 const {
+  buildPaginationMeta,
   fail,
   handleControllerError,
   isValidObjectId,
   normalizeString,
   ok,
+  parsePaginationParams,
 } = require('./controllerUtils')
-
-const inFlightReevalAi = new Map()
 
 function mapStatusToUi(status) {
   switch (status) {
@@ -202,6 +215,7 @@ async function createReevaluationRequest(req, res) {
       reason: cleanReason,
       additionalEvidence: normalizeString(additionalEvidence),
       status: 'pending',
+      evaluationVersionReviewed: (evaluation.versions?.length || 0) + 1,
     })
 
     return ok(res, 201, formatReevaluationResponse(request, evaluation, assignment))
@@ -231,7 +245,7 @@ async function getReevaluationRequest(req, res) {
       const assignmentOwner = request.assignmentId?.createdBy?._id
         ? request.assignmentId.createdBy._id.toString()
         : request.assignmentId?.createdBy?.toString()
-      if (assignmentOwner && assignmentOwner !== req.user.userId) {
+      if (!assignmentOwner || assignmentOwner !== req.user.userId) {
         return fail(res, 403, 'You do not own this assignment')
       }
     }
@@ -248,15 +262,40 @@ async function listReevaluationRequests(req, res) {
       return fail(res, 403, 'Only facilitators can list re-evaluation requests')
     }
 
-    const assignments = await Assignment.find({ createdBy: req.user.userId }).select('_id title totalMarks')
-    const assignmentIds = assignments.map((a) => a._id)
+    const pagination = parsePaginationParams(req.query)
+    if (pagination.error) return fail(res, 400, pagination.error)
 
-    const requests = await ReevaluationRequest.find({ assignmentId: { $in: assignmentIds } })
+    const assignments = await Assignment.find({ createdBy: req.user.userId }).select('_id title totalMarks').lean()
+    const assignmentIds = assignments.map((a) => a._id)
+    const filter = { assignmentId: { $in: assignmentIds } }
+    if (req.query?.status) filter.status = String(req.query.status).trim()
+
+    if (pagination.enabled) {
+      const [requests, totalItems] = await Promise.all([
+        ReevaluationRequest.find(filter)
+          .select('-appealEvidence.renderedImages')
+          .populate('studentId', 'name email')
+          .populate('assignmentId', 'title totalMarks')
+          .populate('evaluationId')
+          .populate('submissionId', '-alternativeEvidence.renderedImages -screenshots.dataUrl')
+          .sort({ createdAt: -1, _id: -1 })
+          .skip(pagination.skip)
+          .limit(pagination.limit),
+        ReevaluationRequest.countDocuments(filter),
+      ])
+      return ok(res, 200, {
+        items: requests.map((r) => formatReevaluationResponse(r)),
+        pagination: buildPaginationMeta({ page: pagination.page, limit: pagination.limit, totalItems }),
+      })
+    }
+
+    const requests = await ReevaluationRequest.find(filter)
+      .select('-appealEvidence.renderedImages')
       .populate('studentId', 'name email')
       .populate('assignmentId', 'title totalMarks')
       .populate('evaluationId')
-      .populate('submissionId')
-      .sort({ createdAt: -1 })
+      .populate('submissionId', '-alternativeEvidence.renderedImages -screenshots.dataUrl')
+      .sort({ createdAt: -1, _id: -1 })
 
     return ok(
       res,
@@ -289,17 +328,24 @@ async function approveReevaluationRequest(req, res) {
       return fail(res, 403, 'You do not own this assignment')
     }
 
-    if (request.status !== 'pending') {
+    const updatedRequest = await ReevaluationRequest.findOneAndUpdate(
+      { _id: request._id, status: 'pending' },
+      {
+        $set: {
+          status: 'under_review',
+          facilitatorResponse: normalizeString(req.body?.facilitatorNotes || 'Under mentor review'),
+          reviewedBy: req.user.userId,
+          reviewedAt: new Date(),
+        },
+      },
+      { new: true },
+    )
+    if (!updatedRequest) {
       return fail(res, 409, 'Only pending requests can be approved for review')
     }
 
-    request.status = 'under_review'
-    request.facilitatorResponse = normalizeString(req.body.facilitatorNotes || 'Under mentor review')
-    request.reviewedBy = req.user.userId
-    request.reviewedAt = new Date()
-    await request.save()
-
-    const formattedEval = await formatEvaluationPayload(request.evaluationId._id || request.evaluationId)
+    const targetEvalId = updatedRequest.evaluationId?._id || updatedRequest.evaluationId || request.evaluationId?._id || request.evaluationId
+    const formattedEval = await formatEvaluationPayload(targetEvalId)
     return ok(res, 200, formattedEval)
   } catch (error) {
     return handleControllerError(res, error)
@@ -327,22 +373,29 @@ async function rejectReevaluationRequest(req, res) {
       return fail(res, 403, 'You do not own this assignment')
     }
 
-    if (!['pending', 'under_review'].includes(request.status)) {
-      return fail(res, 409, 'This re-evaluation request has already been resolved')
-    }
-
-    const declineReason = normalizeString(req.body.declineReason)
+    const declineReason = normalizeString(req.body?.declineReason)
     if (!declineReason) {
       return fail(res, 400, 'Decline reason is required')
     }
 
-    request.status = 'rejected'
-    request.facilitatorResponse = declineReason
-    request.reviewedBy = req.user.userId
-    request.reviewedAt = new Date()
-    await request.save()
+    const updatedRequest = await ReevaluationRequest.findOneAndUpdate(
+      { _id: request._id, status: { $in: ['pending', 'under_review'] } },
+      {
+        $set: {
+          status: 'rejected',
+          facilitatorResponse: declineReason,
+          reviewedBy: req.user.userId,
+          reviewedAt: new Date(),
+        },
+      },
+      { new: true },
+    )
+    if (!updatedRequest) {
+      return fail(res, 409, 'This re-evaluation request has already been resolved')
+    }
 
-    const formattedEval = await formatEvaluationPayload(request.evaluationId._id || request.evaluationId)
+    const targetEvalId = updatedRequest.evaluationId?._id || updatedRequest.evaluationId || request.evaluationId?._id || request.evaluationId
+    const formattedEval = await formatEvaluationPayload(targetEvalId)
     return ok(res, 200, formattedEval)
   } catch (error) {
     return handleControllerError(res, error)
@@ -379,72 +432,44 @@ async function finalizeReevaluationRequest(req, res) {
       return fail(res, 404, 'Evaluation not found')
     }
 
+    if (evaluation.status !== 'approved') {
+      return fail(res, 409, 'Re-evaluation can only be finalized for an approved evaluation')
+    }
+
     const body = req.body || {}
+    if (body.applyAiAdvisory === true && request.aiAdvisory?.isStale === true) {
+      return fail(res, 409, 'AI re-evaluation advisory is stale because evidence changed. Regenerate AI reassessment before applying.')
+    }
     const resolutionNotes = normalizeString(body.reEvaluationResolutionNotes)
     if (!resolutionNotes) {
       return fail(res, 400, 'Resolution notes are required')
     }
 
-    // Preserve the original evaluation as immutable historical Version 1 (cloned snapshot)
-    const versionNumber = (evaluation.versions?.length || 0) + 1
-    evaluation.versions.push({
-      versionNumber,
-      finalMarks: evaluation.finalMarks,
-      criteriaResults: (evaluation.criteriaResults || []).map((c) => (c.toObject ? c.toObject() : { ...c })),
-      facilitatorComments: evaluation.facilitatorComments,
-      reviewedBy: evaluation.reviewedBy,
-      reviewedAt: evaluation.reviewedAt || evaluation.updatedAt,
-      resolutionNotes: evaluation.facilitatorComments,
+    // Resolve historical finalized rubric snapshot first (never substitute mutable rubric definitions when snapshot exists)
+    let historicalCriteria = resolveHistoricalSnapshotCriteria(evaluation, null)
+    const needsFallbackRubric =
+      historicalCriteria.length === 0 ||
+      historicalCriteria.some((hc) => !Number.isFinite(hc.maxMarks) || hc.maxMarks <= 0)
+    if (needsFallbackRubric) {
+      const fallbackRubric = assignment.rubricId
+        ? await Rubric.findById(assignment.rubricId).lean()
+        : await Rubric.findOne({ assignmentId: assignment._id }).lean()
+      historicalCriteria = resolveHistoricalSnapshotCriteria(evaluation, fallbackRubric)
+    }
+
+    const clientRevisedTotal =
+      body.revisedTotalScore !== undefined && body.revisedTotalScore !== null && body.revisedTotalScore !== ''
+        ? body.revisedTotalScore
+        : undefined
+
+    const revised = validateAndApplyReevaluationRevision({
+      evaluation,
+      historicalCriteria,
+      revisedScores: body.revisedScores,
+      revisedCriterionFeedback: body.revisedCriterionFeedback,
+      clientRevisedTotalScore: clientRevisedTotal,
+      assignmentTotalMarks: assignment.totalMarks,
     })
-
-    // Validate & apply revised criterion scores if provided
-    const revisedScores = body.revisedScores
-    const revisedCriterionFeedback = body.revisedCriterionFeedback
-    if (revisedScores && typeof revisedScores === 'object') {
-      let rubricCriteria = null
-
-      for (const cr of evaluation.criteriaResults) {
-        const key = cr.criterionId ? cr.criterionId.toString() : cr.criterionName
-        const rawScore = revisedScores[key] !== undefined ? revisedScores[key] : revisedScores[cr.criterionName]
-        if (rawScore !== undefined && rawScore !== '') {
-          const parsedScore = Number(rawScore)
-          let resolvedMax = cr.maxMarks
-          if (!Number.isFinite(Number(resolvedMax)) || Number(resolvedMax) <= 0) {
-            if (rubricCriteria === null) {
-              const rubric = await Rubric.findOne({ assignmentId: assignment._id }).lean()
-              rubricCriteria = Array.isArray(rubric?.criteria) ? rubric.criteria : []
-            }
-            const matchedRubricCrit = rubricCriteria.find(
-              (rc) =>
-                (cr.criterionId && rc._id && String(rc._id) === String(cr.criterionId)) ||
-                String(rc.name || '').trim().toLowerCase() === String(cr.criterionName || '').trim().toLowerCase()
-            )
-            resolvedMax = matchedRubricCrit?.maxMarks
-          }
-          const critMax = Number(resolvedMax)
-          if (!Number.isFinite(critMax) || critMax <= 0) {
-            return fail(res, 400, `Missing valid maxMarks for criterion "${cr.criterionName}"`)
-          }
-          if (!Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > critMax) {
-            return fail(res, 400, `Revised score for "${cr.criterionName}" must be between 0 and ${critMax}`)
-          }
-          cr.awardedMarks = parsedScore
-        }
-        if (revisedCriterionFeedback?.[key] !== undefined) {
-          cr.facilitatorComment = normalizeString(revisedCriterionFeedback[key])
-        } else if (revisedCriterionFeedback?.[cr.criterionName] !== undefined) {
-          cr.facilitatorComment = normalizeString(revisedCriterionFeedback[cr.criterionName])
-        }
-      }
-    }
-
-    const revisedTotalScore = body.revisedTotalScore !== undefined ? Number(body.revisedTotalScore) : evaluation.finalMarks
-    if (!Number.isFinite(revisedTotalScore) || revisedTotalScore < 0 || revisedTotalScore > assignment.totalMarks) {
-      return fail(res, 400, 'Revised total score must be a valid number between 0 and assignment total marks')
-    }
-
-    evaluation.finalMarks = revisedTotalScore
-    evaluation.facilitatorMarks = revisedTotalScore
 
     const commentsParts = [
       `Resolution: ${resolutionNotes}`,
@@ -452,21 +477,111 @@ async function finalizeReevaluationRequest(req, res) {
       body.revisedStrengths ? `Strengths: ${normalizeString(body.revisedStrengths)}` : '',
       body.revisedGrowthAreas ? `Growth Areas: ${normalizeString(body.revisedGrowthAreas)}` : '',
     ].filter(Boolean)
+    const nextComments = commentsParts.length > 0 ? commentsParts.join('\n\n') : evaluation.facilitatorComments
 
-    if (commentsParts.length > 0) {
-      evaluation.facilitatorComments = commentsParts.join('\n\n')
-    }
+    const expectedVersionCount = Array.isArray(evaluation.versions) ? evaluation.versions.length : 0
+    const now = new Date()
 
-    evaluation.status = 'approved'
-    evaluation.reviewedBy = req.user.userId
-    evaluation.reviewedAt = new Date()
-    await evaluation.save()
+    await withMongoTransaction(async (session) => {
+      const claimed = await ReevaluationRequest.findOneAndUpdate(
+        { _id: request._id, status: { $in: ['pending', 'under_review'] } },
+        {
+          $set: {
+            status: 'approved',
+            facilitatorResponse: resolutionNotes,
+            reviewedBy: req.user.userId,
+            reviewedAt: now,
+          },
+        },
+        { new: false, session },
+      )
 
-    request.status = 'approved'
-    request.facilitatorResponse = resolutionNotes
-    request.reviewedBy = req.user.userId
-    request.reviewedAt = new Date()
-    await request.save()
+      if (!claimed) {
+        const conflictErr = new Error('This re-evaluation request has already been resolved')
+        conflictErr.statusCode = 409
+        throw conflictErr
+      }
+
+      const evalQuery = Evaluation.findById(evaluation._id)
+      const evalDoc = typeof evalQuery.session === 'function' ? await evalQuery.session(session) : await evalQuery
+      if (!evalDoc) {
+        const notFoundErr = new Error('Evaluation not found')
+        notFoundErr.statusCode = 404
+        throw notFoundErr
+      }
+
+      if (body.applyAiAdvisory === true) {
+        const subQ = Submission.findById(evalDoc.submissionId)
+        const latestSub = subQ && typeof subQ.session === 'function' ? await subQ.session(session) : await subQ
+        const currentSubRevision = claimed.appealEvidenceRevision ||
+          (latestSub ? (latestSub.evidenceRevision || computeEvidenceRevision(latestSub)) : null)
+        const advRev = claimed.aiAdvisory?.evaluatedEvidenceRevision
+        const clientAdvRev = typeof body.aiAdvisoryRevision === 'string' ? body.aiAdvisoryRevision.trim() : null
+        if (
+          claimed.aiAdvisory?.isStale === true ||
+          (advRev && currentSubRevision && advRev !== currentSubRevision) ||
+          (clientAdvRev && currentSubRevision && clientAdvRev !== currentSubRevision)
+        ) {
+          const staleAdvErr = new Error('AI re-evaluation advisory is stale because evidence changed. Regenerate AI reassessment before applying.')
+          staleAdvErr.statusCode = 409
+          throw staleAdvErr
+        }
+      }
+
+      const currentVersions = Array.isArray(evalDoc.versions) ? evalDoc.versions : []
+      if (currentVersions.length !== expectedVersionCount) {
+        const staleErr = new Error('Evaluation has been updated by another request. Please refresh and retry.')
+        staleErr.statusCode = 409
+        throw staleErr
+      }
+
+      const currentVersionNumber = currentVersions.length + 1
+      if (request.evaluationVersionReviewed !== undefined && request.evaluationVersionReviewed !== null) {
+        if (Number(request.evaluationVersionReviewed) !== currentVersionNumber) {
+          const staleAppealErr = new Error(
+            'This appeal targets an older evaluation version and cannot modify a newer finalized version.',
+          )
+          staleAppealErr.statusCode = 409
+          throw staleAppealErr
+        }
+      } else if (currentVersions.length > 0) {
+        const legacyStaleErr = new Error(
+          'Legacy appeal without version binding cannot modify an evaluation that already has newer versions.',
+        )
+        legacyStaleErr.statusCode = 409
+        throw legacyStaleErr
+      }
+
+      const maxVersion = currentVersions.reduce((max, v) => Math.max(max, Number(v?.versionNumber) || 0), 0)
+      const versionNumber = Math.max(currentVersions.length + 1, maxVersion + 1)
+
+      evalDoc.versions.push({
+        versionNumber,
+        finalMarks: evalDoc.finalMarks,
+        criteriaResults: (evalDoc.criteriaResults || []).map((c) => (c.toObject ? c.toObject() : { ...c })),
+        facilitatorComments: evalDoc.facilitatorComments,
+        reviewedBy: evalDoc.reviewedBy,
+        reviewedAt: evalDoc.reviewedAt || evalDoc.updatedAt,
+        resolutionNotes: evalDoc.facilitatorComments,
+        rubricSnapshot: historicalCriteria,
+        evidenceProvenance: evalDoc.inspectionMetadata?.provenance || null,
+      })
+
+      evalDoc.criteriaResults = revised.criteriaResults
+      evalDoc.finalMarks = revised.revisedTotalScore
+      evalDoc.facilitatorMarks = revised.revisedTotalScore
+      evalDoc.facilitatorComments = nextComments
+      evalDoc.status = 'approved'
+      evalDoc.reviewedBy = req.user.userId
+      evalDoc.reviewedAt = now
+      await evalDoc.save({ session })
+
+      await Submission.updateOne(
+        { _id: evalDoc.submissionId },
+        { $set: { status: 'evaluated' } },
+        { session },
+      )
+    })
 
     const formattedEval = await formatEvaluationPayload(evaluation._id)
     return ok(res, 200, formattedEval)
@@ -526,93 +641,144 @@ async function resolveReevaluationInspection({
 
 async function executeAiReevaluationForRequest(requestDoc, options = {}) {
   const reqId = String(requestDoc._id)
-  if (inFlightReevalAi.has(reqId)) {
-    return inFlightReevalAi.get(reqId)
+  const leaseKey = `reevaluation_ai:${reqId}`
+  const leaseResult = await acquireProcessingLease({
+    leaseKey,
+    resourceType: 'reevaluation_ai',
+    resourceId: reqId,
+    operationType: 'ai_reevaluation',
+  })
+  if (!leaseResult.acquired) {
+    return { ok: false, statusCode: 409, error: 'AI re-evaluation is already in progress for this request.', request: requestDoc }
   }
+  const { ownerToken } = leaseResult
+  const stopHeartbeat = startLeaseHeartbeat({ leaseKey, ownerToken })
+  let leaseErrorMsg = ''
 
-  const runPromise = (async () => {
-    try {
-      requestDoc.aiStatus = 'processing'
-      requestDoc.aiError = null
-      await requestDoc.save()
+  try {
+    requestDoc.aiStatus = 'processing'
+    requestDoc.aiError = null
+    await requestDoc.save()
 
-      const evaluationId = requestDoc.evaluationId?._id || requestDoc.evaluationId
-      const submissionId = requestDoc.submissionId?._id || requestDoc.submissionId
-      const assignmentId = requestDoc.assignmentId?._id || requestDoc.assignmentId
+    const evaluationId = requestDoc.evaluationId?._id || requestDoc.evaluationId
+    const submissionId = requestDoc.submissionId?._id || requestDoc.submissionId
+    const assignmentId = requestDoc.assignmentId?._id || requestDoc.assignmentId
 
-      const [evaluation, submission, assignment, rubric] = await Promise.all([
-        Evaluation.findById(evaluationId),
-        Submission.findById(submissionId),
-        Assignment.findById(assignmentId),
-        Rubric.findOne({ assignmentId }),
-      ])
+    const [evaluation, submission, assignment, rubric] = await Promise.all([
+      Evaluation.findById(evaluationId),
+      Submission.findById(submissionId),
+      Assignment.findById(assignmentId),
+      Rubric.findOne({ assignmentId }),
+    ])
 
-      if (!evaluation || !submission || !assignment) {
-        const msg = 'Required evaluation, submission, or assignment record not found for AI re-evaluation.'
-        requestDoc.aiStatus = 'failed'
-        requestDoc.aiError = msg
-        requestDoc.aiProcessedAt = new Date()
-        await requestDoc.save()
-        return { ok: false, statusCode: 404, error: msg, request: requestDoc }
-      }
-
-      const criteria =
-        Array.isArray(rubric?.criteria) && rubric.criteria.length > 0
-          ? rubric.criteria
-          : (evaluation.criteriaResults || []).map((cr, idx) => ({
-              _id: cr.criterionId,
-              name: cr.criterionName || `Criterion ${idx + 1}`,
-              description: cr.description || '',
-              checks: Array.isArray(cr.checks) ? cr.checks : [],
-              maxMarks: cr.maxMarks,
-              weightage: cr.weightage || 0,
-            }))
-
-      const { inspectionResult, evidenceProvenance } = await resolveReevaluationInspection({
-        submission,
-        assignmentId: assignment._id,
-        forceRefresh: Boolean(options.forceRefresh),
-        preferUploadedEvidence: Boolean(options.preferUploadedEvidence),
-      })
-
-      const result = await prepareReevaluationAdvisory({
-        criteria,
-        submission,
-        assignmentTotalMarks: assignment.totalMarks || 100,
-        assignmentTitle: assignment.title || '',
-        assignmentDescription: assignment.description || '',
-        assignmentRequirements: assignment.requirements || [],
-        inspectionResult,
-        geminiService: options.geminiService || null,
-        originalEvaluation: evaluation,
-        appealReason: requestDoc.reason || '',
-        requestedAt: requestDoc.createdAt || null,
-        evidenceProvenance,
-      })
-
-      if (!result || result.error || !result.aiAdvisory) {
-        const errMsg = result?.error || 'AI re-evaluation failed.'
-        requestDoc.aiStatus = 'failed'
-        requestDoc.aiError = errMsg
-        requestDoc.aiProcessedAt = new Date()
-        await requestDoc.save()
-        return { ok: false, statusCode: result?.statusCode || 502, error: errMsg, request: requestDoc }
-      }
-
-      requestDoc.aiAdvisory = result.aiAdvisory
-      requestDoc.aiStatus = 'completed'
-      requestDoc.aiError = null
+    if (!evaluation || !submission || !assignment) {
+      const msg = 'Required evaluation, submission, or assignment record not found for AI re-evaluation.'
+      leaseErrorMsg = msg
+      requestDoc.aiStatus = 'failed'
+      requestDoc.aiError = msg
       requestDoc.aiProcessedAt = new Date()
       await requestDoc.save()
-
-      return { ok: true, aiAdvisory: result.aiAdvisory, request: requestDoc, evaluation, assignment }
-    } finally {
-      inFlightReevalAi.delete(reqId)
+      return { ok: false, statusCode: 404, error: msg, request: requestDoc }
     }
-  })()
 
-  inFlightReevalAi.set(reqId, runPromise)
-  return runPromise
+    const criteria =
+      Array.isArray(rubric?.criteria) && rubric.criteria.length > 0
+        ? rubric.criteria
+        : (evaluation.criteriaResults || []).map((cr, idx) => ({
+            _id: cr.criterionId,
+            name: cr.criterionName || `Criterion ${idx + 1}`,
+            description: cr.description || '',
+            checks: Array.isArray(cr.checks) ? cr.checks : [],
+            maxMarks: cr.maxMarks,
+            weightage: cr.weightage || 0,
+          }))
+
+    const effectiveSubmission = requestDoc.appealEvidence?.ok
+      ? { ...(typeof submission.toObject === 'function' ? submission.toObject() : submission), alternativeEvidence: requestDoc.appealEvidence }
+      : submission
+    const { inspectionResult, evidenceProvenance } = await resolveReevaluationInspection({
+      submission: effectiveSubmission,
+      assignmentId: assignment._id,
+      forceRefresh: Boolean(options.forceRefresh),
+      preferUploadedEvidence: Boolean(options.preferUploadedEvidence || requestDoc.appealEvidence?.ok),
+    })
+
+    await renewProcessingLease({ leaseKey, ownerToken })
+
+    const targetEvidenceRevision = requestDoc.appealEvidenceRevision || submission.evidenceRevision || computeEvidenceRevision(submission)
+    const result = await prepareReevaluationAdvisory({
+      criteria,
+      submission: effectiveSubmission,
+      assignmentTotalMarks: assignment.totalMarks || 100,
+      assignmentTitle: assignment.title || '',
+      assignmentDescription: assignment.description || '',
+      assignmentRequirements: assignment.requirements || [],
+      inspectionResult,
+      geminiService: options.geminiService || null,
+      originalEvaluation: evaluation,
+      appealReason: requestDoc.reason || '',
+      requestedAt: requestDoc.createdAt || null,
+      evidenceProvenance,
+    })
+
+    if (!result || result.error || !result.aiAdvisory) {
+      const errMsg = result?.error || 'AI re-evaluation failed.'
+      leaseErrorMsg = errMsg
+      requestDoc.aiStatus = 'failed'
+      requestDoc.aiError = errMsg
+      requestDoc.aiProcessedAt = new Date()
+      await requestDoc.save()
+      return { ok: false, statusCode: result?.statusCode || 502, error: errMsg, request: requestDoc }
+    }
+
+    const persistResult = await withMongoTransaction(async (session) => {
+      const leaseValid = await verifyProcessingLease({ leaseKey, ownerToken, session })
+      if (!leaseValid) {
+        const errMsg = 'Processing lease expired or was reclaimed by another worker; stale AI re-evaluation discarded.'
+        return { ok: false, statusCode: 409, error: errMsg, request: requestDoc }
+      }
+
+      const latestReqQ = ReevaluationRequest.findById(reqId)
+      const latestReq = latestReqQ && typeof latestReqQ.session === 'function' ? await latestReqQ.session(session) : await latestReqQ
+      const latestSubQ = Submission.findById(submissionId)
+      const latestSub = latestSubQ && typeof latestSubQ.session === 'function' ? await latestSubQ.session(session) : await latestSubQ
+      const latestRevision = latestReq?.appealEvidenceRevision ||
+        (latestSub ? (latestSub.evidenceRevision || computeEvidenceRevision(latestSub)) : targetEvidenceRevision)
+      if (latestRevision !== targetEvidenceRevision) {
+        const errMsg = 'Submission evidence changed while AI re-evaluation was running. Please regenerate.'
+        if (latestReq) {
+          latestReq.aiStatus = 'failed'
+          latestReq.aiError = errMsg
+          latestReq.aiProcessedAt = new Date()
+          await latestReq.save({ session })
+        }
+        return { ok: false, statusCode: 409, error: errMsg, request: latestReq || requestDoc }
+      }
+
+      result.aiAdvisory.evaluatedEvidenceRevision = targetEvidenceRevision
+      result.aiAdvisory.isStale = false
+      const targetReq = latestReq || requestDoc
+      targetReq.aiAdvisory = result.aiAdvisory
+      targetReq.aiStatus = 'completed'
+      targetReq.aiError = null
+      targetReq.aiProcessedAt = new Date()
+      await targetReq.save({ session })
+      return { ok: true, aiAdvisory: result.aiAdvisory, request: targetReq, evaluation, assignment }
+    })
+
+    if (!persistResult.ok) leaseErrorMsg = persistResult.error || ''
+    return persistResult
+  } catch (err) {
+    leaseErrorMsg = err?.message || 'AI re-evaluation failed'
+    requestDoc.aiStatus = 'failed'
+    requestDoc.aiError = leaseErrorMsg
+    requestDoc.aiProcessedAt = new Date()
+    await requestDoc.save().catch(() => {})
+    throw err
+  } finally {
+    stopHeartbeat()
+    await releaseProcessingLease({ leaseKey, ownerToken, lastError: leaseErrorMsg }).catch(() => {})
+  }
 }
 
 async function runAiReevaluation(req, res) {

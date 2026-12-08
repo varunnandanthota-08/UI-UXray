@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import authService from '../../services/authService';
 import Button from '../../components/ui/Button';
 import { 
@@ -10,20 +10,17 @@ import {
   Lock, 
   ArrowRight, 
   Sparkles, 
-  GraduationCap, 
-  ShieldCheck,
+  GraduationCap,
   AlertCircle
 } from 'lucide-react';
 
 export const Signup = () => {
-  const [searchParams] = useSearchParams();
-  const initialRole = (searchParams.get('role') || '').toLowerCase() === 'facilitator' ? 'facilitator' : 'student';
+  const role = 'student';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [role, setRole] = useState(initialRole);
   
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -62,10 +59,6 @@ export const Signup = () => {
       errs.confirmPassword = 'Confirm password is required.';
     } else if (confirmPassword !== password) {
       errs.confirmPassword = 'Passwords do not match.';
-    }
-
-    if (!role) {
-      errs.role = 'Please select your role.';
     }
 
     setErrors(errs);
@@ -137,7 +130,7 @@ export const Signup = () => {
               Get Started with Barabari
             </h1>
             <p className="text-xs text-brand-text-secondary leading-relaxed">
-              Register as a student or facilitator to start your learning journey.
+              Register your student account to start your learning journey.
             </p>
           </div>
 
@@ -151,47 +144,15 @@ export const Signup = () => {
 
           {/* Form */}
           <form onSubmit={handleSignup} className="space-y-3.5">
-            {/* Role Selection */}
-            <div className="space-y-1.5 text-left">
-              <label className="text-xs font-bold text-brand-text-primary uppercase tracking-wider block">
-                Account Role <span className="text-brand-error">*</span>
-              </label>
-              <div className="grid grid-cols-2 gap-2 p-1 bg-brand-bg rounded-2xl border border-brand-border">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRole('student');
-                    if (errors.role) setErrors(prev => ({ ...prev, role: null }));
-                  }}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-                    role === 'student'
-                      ? 'bg-white text-brand-text-primary shadow-xs border border-brand-border/80'
-                      : 'text-brand-text-secondary hover:text-brand-text-primary'
-                  }`}
-                >
-                  <GraduationCap className={`w-4 h-4 ${role === 'student' ? 'text-brand-yellow' : 'text-brand-text-secondary'}`} />
-                  <span>Student</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRole('facilitator');
-                    if (errors.role) setErrors(prev => ({ ...prev, role: null }));
-                  }}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 ${
-                    role === 'facilitator'
-                      ? 'bg-white text-brand-text-primary shadow-xs border border-brand-border/80'
-                      : 'text-brand-text-secondary hover:text-brand-text-primary'
-                  }`}
-                >
-                  <ShieldCheck className={`w-4 h-4 ${role === 'facilitator' ? 'text-brand-blue' : 'text-brand-text-secondary'}`} />
-                  <span>Facilitator</span>
-                </button>
+            {/* Student Role Notice (Public registration is student-only) */}
+            <div className="p-3 bg-brand-bg rounded-2xl border border-brand-border flex items-center gap-2.5 text-xs">
+              <GraduationCap className="w-4 h-4 text-brand-yellow shrink-0" />
+              <div className="text-left">
+                <span className="font-bold text-brand-text-primary block">Student Account Registration</span>
+                <span className="text-[11px] text-brand-text-secondary">
+                  Facilitator accounts are provisioned by administrators.
+                </span>
               </div>
-              {errors.role && (
-                <p className="text-xs text-brand-error font-medium">{errors.role}</p>
-              )}
             </div>
 
             {/* Name Field */}

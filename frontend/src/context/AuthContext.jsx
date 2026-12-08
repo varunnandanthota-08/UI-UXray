@@ -19,11 +19,20 @@ export const AuthProvider = ({ children }) => {
   });
   const [loading, setLoading] = useState(true);
 
-  const logout = () => {
+  const logout = async ({ allSessions = false } = {}) => {
+    const token = localStorage.getItem('barabari_student_token');
+    let revocationResult = { serverRevoked: true, error: null };
+    if (token && !String(token).startsWith('demo-token-')) {
+      revocationResult = await authService.logout('student', { allSessions });
+      if (!revocationResult.serverRevoked) {
+        console.warn('[AuthContext] Server-side logout revocation failed:', revocationResult.error);
+      }
+    }
     localStorage.removeItem('barabari_student_token');
     localStorage.removeItem('barabari_active_student_user');
     sessionStorage.setItem('barabari_logged_out', 'true');
     setStudent(null);
+    return revocationResult;
   };
 
   useEffect(() => {
@@ -54,19 +63,15 @@ export const AuthProvider = ({ children }) => {
             };
             setStudent(formatted);
             localStorage.setItem('barabari_active_student_user', JSON.stringify(formatted));
-          } else if (activeStored) {
-            try {
-              setStudent(JSON.parse(activeStored));
-            } catch {
-              logout();
-            }
           } else {
             logout();
           }
         })
         .catch((err) => {
           console.warn('[AuthContext] Session validation failed:', err);
-          if (err?.response?.status === 401 || err?.response?.status === 403) {
+          const status = err?.response?.status;
+          const isExplicitDemoToken = typeof token === 'string' && token.startsWith('demo-token-');
+          if (status === 401 || status === 403 || status === 503 || !isExplicitDemoToken) {
             logout();
           } else if (activeStored) {
             try {

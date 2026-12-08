@@ -1,0 +1,58 @@
+{
+  "schemaVersion": "1.0",
+  "instructions": "See HUMAN_GRADING_GUIDE.md. Reviewers MUST grade blindly without viewing AI marks or AI feedback. Use null (never 0) for unassessable criteria.",
+  "annotations": [
+    {
+      "sampleId": "bm-high-01",
+      "unitId": "unit-4",
+      "assignmentTitle": "Mobile Shopping Flow",
+      "rubricVersion": "v1",
+      "rubricTotalMarks": 10,
+      "scoringPrecision": "integer",
+      "evidenceRevision": "rev-9c74cd3b84c6f0c3b462fecddb9bf3ce113076edb72296a754490d92d2774ef0",
+      "reviewers": [
+        {
+          "reviewerId": "facilitator-1",
+          "reviewedAt": null,
+          "blindToAiOutput": true,
+          "relevanceStatus": null,
+          "completionStatus": null,
+          "mandatoryDeliverables": [],
+          "unsupportedOrUnverifiedRequirements": [],
+          "criterionAssessments": [
+            {
+              "criterionId": "visual_hierarchy",
+              "criterionName": "Visual Hierarchy",
+              "maxMarks": 5,
+              "assessable": null,
+              "awardedMarks": null,
+              "evidenceRefs": [],
+              "rationale": ""
+            },
+            {
+              "criterionId": "component_consistency",
+              "criterionName": "Component Consistency",
+              "maxMarks": 5,
+              "assessable": null,
+              "awardedMarks": null,
+              "evidenceRefs": [],
+              "rationale": ""
+            }
+          ],
+          "totalMarks": null,
+          "overallFeedback": ""
+        }
+      ],
+      "adjudication": {
+        "required": false,
+        "adjudicatedBy": null,
+        "adjudicatedAt": null,
+        "disagreementNotes": "",
+        "referenceTotalMarks": null,
+        "referenceRelevanceStatus": null,
+        "referenceCompletionStatus": null,
+        "referenceCriterionMarks": []
+      }
+    }
+  ]
+}

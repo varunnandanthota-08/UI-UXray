@@ -101,7 +101,24 @@ function normalizeCriterionWeights(criteria) {
  * @param {number} [params.assignmentTotalMarks=100] - Assignment total marks
  * @returns {{ criteriaResults: Array<object>, totalSuggestedMarks: number, totalPossible: number, isValidTotalWeights: boolean, warning: string|null }}
  */
-function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMarks }) {
+function normalizeScoringPrecision(scoringPrecision) {
+  if (scoringPrecision === 'half' || scoringPrecision === 'decimal' || scoringPrecision === 'integer') {
+    return scoringPrecision
+  }
+  return 'integer'
+}
+
+function roundToScoringPrecision(value, scoringPrecision = 'integer') {
+  const num = Number(value)
+  if (!Number.isFinite(num)) return 0
+  const precision = normalizeScoringPrecision(scoringPrecision)
+  if (precision === 'half') return Math.round(num * 2) / 2
+  if (precision === 'decimal') return Math.round(num * 100) / 100
+  return Math.round(num)
+}
+
+function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMarks, scoringPrecision = 'integer' }) {
+  const precision = normalizeScoringPrecision(scoringPrecision)
   const parsedTotal = Number(assignmentTotalMarks)
   const totalPossible = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : 100
   const criteriaList = Array.isArray(criteria) ? criteria : []
@@ -111,7 +128,7 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
       typeof performanceRatios === 'number'
         ? Math.max(0, Math.min(1, performanceRatios))
         : 0
-    const fallbackScore = Math.min(totalPossible, Math.max(0, Math.round(totalPossible * fallbackRatio)))
+    const fallbackScore = Math.min(totalPossible, Math.max(0, roundToScoringPrecision(totalPossible * fallbackRatio, precision)))
     return {
       criteriaResults: [],
       totalSuggestedMarks: typeof performanceRatios === 'number' ? fallbackScore : null,
@@ -172,7 +189,7 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
       status = 'INSUFFICIENT_EVIDENCE'
     } else if (maxMarks > 0) {
       assessedCriteriaCount += 1
-      awardedMarks = Math.min(maxMarks, Math.max(0, Math.round(maxMarks * ratio)))
+      awardedMarks = Math.min(maxMarks, Math.max(0, roundToScoringPrecision(maxMarks * ratio, precision)))
       contribution = (awardedMarks / maxMarks) * w_i * totalPossible
       assessedPossibleMarks += w_i * totalPossible
       totalContribution += contribution
@@ -204,7 +221,7 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
 
   const roundedAssessedMarks =
     assessedCriteriaCount > 0
-      ? Math.min(totalPossible, Math.max(0, Math.round(totalContribution)))
+      ? Math.min(totalPossible, Math.max(0, roundToScoringPrecision(totalContribution, precision)))
       : null
   const hasUnassessable = unassessableCriteriaCount > 0
   const isPartial = hasUnassessable && assessedCriteriaCount > 0
@@ -219,6 +236,7 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
     unassessableCriteriaCount,
     isPartial,
     totalPossible,
+    scoringPrecision: precision,
     isValidTotalWeights,
     warning,
   }
@@ -227,4 +245,6 @@ function calculateRubricScore({ criteria, performanceRatios, assignmentTotalMark
 module.exports = {
   calculateRubricScore,
   normalizeCriterionWeights,
+  normalizeScoringPrecision,
+  roundToScoringPrecision,
 }

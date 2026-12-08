@@ -5,6 +5,7 @@ import { CLICKABLE_CARD_CLASSES, getInteractiveCardProps } from '../../utils/int
 import Card from '../../components/ui/Card';
 import Badge from '../../components/ui/Badge';
 import Button from '../../components/ui/Button';
+import KpiCard from '../../components/ui/KpiCard';
 import { submissionApi } from '../../api/submissionApi';
 import { assignmentApi } from '../../api/assignmentApi';
 import { evaluationApi } from '../../api/evaluationApi';
@@ -207,36 +208,18 @@ export const FacilitatorDashboard = () => {
       )}
 
       {/* Metric Cards Grid (6 compact cards matching LMS design) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 md:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
         {dashboardMetrics.map((m, idx) => (
-          <div
+          <KpiCard
             key={idx}
-            className={`min-w-0 bg-white rounded-2xl border border-brand-border p-4 shadow-soft flex flex-col justify-between ${
-              m.path ? CLICKABLE_CARD_CLASSES : ''
-            }`}
-            {...(m.path
-              ? getInteractiveCardProps({
-                  onActivate: () => navigate(m.path),
-                  label: `Open ${m.label}`,
-                })
-              : {})}
-          >
-            <span className="text-[11px] font-bold text-brand-text-secondary uppercase tracking-wider block">
-              {m.label}
-            </span>
-            <div className="mt-2">
-              {m.value === null ? (
-                <div className="h-8 w-12 rounded-lg bg-[#EFEFEA] animate-pulse my-0.5" />
-              ) : (
-                <span className={`text-2xl md:text-3xl font-black block ${m.color}`}>
-                  {m.value}
-                </span>
-              )}
-              <span className="text-[10px] text-brand-text-secondary font-medium mt-0.5 block">
-                {m.sublabel}
-              </span>
-            </div>
-          </div>
+            label={m.label}
+            value={m.value}
+            sublabel={m.sublabel}
+            valueClassName={m.color}
+            isLoading={m.value === null}
+            onClick={m.path ? () => navigate(m.path) : undefined}
+            ariaLabel={m.path ? `Open ${m.label}` : undefined}
+          />
         ))}
       </div>
 

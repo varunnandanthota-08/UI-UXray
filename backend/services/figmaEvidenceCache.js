@@ -7,10 +7,65 @@ const { validateFigmaUrl } = require('./designUrlValidator')
 
 const DEFAULT_CACHE_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
 const DEFAULT_COOLDOWN_SECONDS = 60
-const MAX_CACHED_IMAGES = 3
+const MAX_CACHED_IMAGES = 4
+const MAX_MEMORY_CACHE_ENTRIES = 50
+const MAX_MEMORY_CACHE_BYTES = 25 * 1024 * 1024 // 25 MB
 
 const memoryEvidenceCache = new Map()
+let memoryCacheBytes = 0
 let memoryCooldown = null
+
+function estimateEntryBytes(entry) {
+  try {
+    return Buffer.byteLength(JSON.stringify(entry), 'utf8')
+  } catch {
+    return 0
+  }
+}
+
+function evictMemoryEntry(key) {
+  const existing = memoryEvidenceCache.get(key)
+  if (!existing) return
+  memoryCacheBytes = Math.max(0, memoryCacheBytes - (existing._approxBytes || 0))
+  memoryEvidenceCache.delete(key)
+}
+
+function setMemoryCacheEntry(key, value, { maxEntries = MAX_MEMORY_CACHE_ENTRIES, maxBytes = MAX_MEMORY_CACHE_BYTES } = {}) {
+  if (memoryEvidenceCache.has(key)) {
+    evictMemoryEntry(key)
+  }
+  const approxBytes = estimateEntryBytes(value)
+  if (approxBytes > maxBytes) return false
+
+  // Evict expired entries first, then oldest (FIFO/LRU-touch order)
+  const now = Date.now()
+  for (const [k, v] of memoryEvidenceCache.entries()) {
+    if (v.expiresAt && new Date(v.expiresAt).getTime() <= now) {
+      evictMemoryEntry(k)
+    }
+  }
+  while (
+    (memoryEvidenceCache.size >= maxEntries || memoryCacheBytes + approxBytes > maxBytes) &&
+    memoryEvidenceCache.size > 0
+  ) {
+    const oldestKey = memoryEvidenceCache.keys().next().value
+    if (oldestKey === undefined) break
+    evictMemoryEntry(oldestKey)
+  }
+
+  memoryEvidenceCache.set(key, { ...value, _approxBytes: approxBytes })
+  memoryCacheBytes += approxBytes
+  return true
+}
+
+function getMemoryCacheStats() {
+  return {
+    entries: memoryEvidenceCache.size,
+    approxBytes: memoryCacheBytes,
+    maxEntries: MAX_MEMORY_CACHE_ENTRIES,
+    maxBytes: MAX_MEMORY_CACHE_BYTES,
+  }
+}
 
 function getCacheTtlMs(overrideTtlMs) {
   if (overrideTtlMs !== undefined && Number.isFinite(Number(overrideTtlMs))) {
@@ -176,6 +231,24 @@ function validateCacheEntryFreshness(entry, { expectedOwnerScope, expectedVersio
 function toInspectionResultFromCache(entry, evidenceSourceOverride) {
   const inspectedAtIso = entry.inspectedAt ? new Date(entry.inspectedAt).toISOString() : new Date().toISOString()
   const source = evidenceSourceOverride || entry.provenance?.source || 'cache'
+  const renderedImages = Array.isArray(entry.renderedImages) ? entry.renderedImages : []
+  const rawEvidence = entry.evidence && typeof entry.evidence === 'object' ? { ...entry.evidence } : {}
+  if (rawEvidence.summary && typeof rawEvidence.summary === 'object') {
+    const summaryCopy = { ...rawEvidence.summary }
+    if (summaryCopy.coverageTelemetry && typeof summaryCopy.coverageTelemetry === 'object') {
+      const expectedCandidates = Number(summaryCopy.coverageTelemetry.primaryScreenCandidatesCount || 0)
+      const isLegacyPartial =
+        Boolean(summaryCopy.coverageTelemetry.visualCoveragePartial) ||
+        (expectedCandidates > renderedImages.length)
+      summaryCopy.coverageTelemetry = {
+        ...summaryCopy.coverageTelemetry,
+        renderedImagesCount: renderedImages.length,
+        visualCoveragePartial: isLegacyPartial,
+      }
+    }
+    rawEvidence.summary = summaryCopy
+  }
+
   return {
     ok: true,
     inspectionState: entry.inspectionState,
@@ -186,8 +259,8 @@ function toInspectionResultFromCache(entry, evidenceSourceOverride) {
       version: entry.artifactVersion || entry.metadata?.version || null,
       lastModified: entry.lastModified || entry.metadata?.lastModified || null,
     },
-    evidence: entry.evidence || {},
-    renderedImages: Array.isArray(entry.renderedImages) ? entry.renderedImages : [],
+    evidence: rawEvidence,
+    renderedImages,
     inspectedAt: inspectedAtIso,
     cacheHit: true,
     evidenceSource: source === 'live_api' ? 'cache' : source,
@@ -221,9 +294,22 @@ async function storeCachedEvidence({
 
   const inspectedAt = inspectionResult.inspectedAt ? new Date(inspectionResult.inspectedAt) : new Date(now)
   const expiresAt = new Date(Math.max(now, inspectedAt.getTime()) + effectiveTtl)
-  const boundedImages = Array.isArray(inspectionResult.renderedImages)
-    ? inspectionResult.renderedImages.slice(0, MAX_CACHED_IMAGES)
-    : []
+  const rawImages = Array.isArray(inspectionResult.renderedImages) ? inspectionResult.renderedImages : []
+  const boundedImages = rawImages.slice(0, MAX_CACHED_IMAGES)
+  const evidenceCopy =
+    inspectionResult.evidence && typeof inspectionResult.evidence === 'object'
+      ? { ...inspectionResult.evidence }
+      : {}
+  if (rawImages.length > boundedImages.length && evidenceCopy.summary?.coverageTelemetry) {
+    evidenceCopy.summary = {
+      ...evidenceCopy.summary,
+      coverageTelemetry: {
+        ...evidenceCopy.summary.coverageTelemetry,
+        renderedImagesCount: boundedImages.length,
+        visualCoveragePartial: true,
+      },
+    }
+  }
 
   const payload = {
     cacheKey,
@@ -236,7 +322,7 @@ async function storeCachedEvidence({
     artifactKind: inspectionResult.metadata?.artifactKind || 'figma_design',
     inspectionState: inspectionResult.inspectionState,
     metadata: inspectionResult.metadata || {},
-    evidence: inspectionResult.evidence || {},
+    evidence: evidenceCopy,
     renderedImages: boundedImages,
     provenance: {
       source: provenance.source || 'live_api',
@@ -249,7 +335,7 @@ async function storeCachedEvidence({
     expiresAt,
   }
 
-  memoryEvidenceCache.set(cacheKey, { ...payload, hitCount: 0 })
+  setMemoryCacheEntry(cacheKey, { ...payload, hitCount: 0 })
 
   if (isDbActive()) {
     try {
@@ -473,22 +559,90 @@ async function invalidateCachedEvidence({ fileKey, nodeId, studentId, ownerScope
 
 function clearMemoryCaches() {
   memoryEvidenceCache.clear()
+  memoryCacheBytes = 0
   memoryCooldown = null
+}
+
+let cleanupInProgress = false
+
+/**
+ * Safely cleans up ONLY expired FigmaEvidenceCache entries in bounded batches.
+ * Preserves unexpired caches, FigmaRateLimitState cooldowns, Submissions, Evaluations, and Appeals.
+ */
+async function cleanupExpiredEvidenceCache({ dryRun = true, batchSize = 100, now = Date.now() } = {}) {
+  if (cleanupInProgress) {
+    return { ok: false, skipped: true, reason: 'Cleanup already in progress.' }
+  }
+  cleanupInProgress = true
+  try {
+    const safeBatchSize = Math.min(500, Math.max(1, Number(batchSize) || 100))
+    const cutoff = new Date(now)
+
+    let memoryExpiredCount = 0
+    for (const [k, v] of memoryEvidenceCache.entries()) {
+      if (v.expiresAt && new Date(v.expiresAt).getTime() <= now) {
+        memoryExpiredCount += 1
+        if (!dryRun) evictMemoryEntry(k)
+      }
+    }
+
+    if (!isDbActive()) {
+      return {
+        ok: true,
+        dryRun: Boolean(dryRun),
+        cutoff: cutoff.toISOString(),
+        memoryExpiredCount,
+        persistentExpiredMatched: 0,
+        persistentDeletedCount: 0,
+        note: 'Database inactive; only in-memory cache evaluated.',
+      }
+    }
+
+    const expiredDocs = await FigmaEvidenceCache.find({ expiresAt: { $lte: cutoff } })
+      .select('_id')
+      .limit(safeBatchSize)
+      .lean()
+
+    const targetIds = expiredDocs.map((d) => d._id)
+    let deletedCount = 0
+    if (!dryRun && targetIds.length > 0) {
+      const delRes = await FigmaEvidenceCache.deleteMany({ _id: { $in: targetIds } })
+      deletedCount = Number(delRes?.deletedCount || 0)
+    }
+
+    return {
+      ok: true,
+      dryRun: Boolean(dryRun),
+      cutoff: cutoff.toISOString(),
+      batchSize: safeBatchSize,
+      memoryExpiredCount,
+      persistentExpiredMatched: targetIds.length,
+      persistentDeletedCount: deletedCount,
+    }
+  } finally {
+    cleanupInProgress = false
+  }
 }
 
 module.exports = {
   DEFAULT_CACHE_TTL_MS,
   DEFAULT_COOLDOWN_SECONDS,
+  MAX_CACHED_IMAGES,
+  MAX_MEMORY_CACHE_BYTES,
+  MAX_MEMORY_CACHE_ENTRIES,
   buildCacheKey,
   buildOwnerScope,
+  cleanupExpiredEvidenceCache,
   clearMemoryCaches,
   clearRateLimitCooldown,
   findCompatiblePersistedEvaluationEvidence,
   getActiveCooldown,
   getCacheTtlMs,
+  getMemoryCacheStats,
   invalidateCachedEvidence,
   lookupCachedEvidence,
   normalizeNodeScope,
   recordRateLimitCooldown,
+  setMemoryCacheEntry,
   storeCachedEvidence,
 }

@@ -3,14 +3,20 @@ const assert = require('node:assert/strict')
 const http = require('node:http')
 const express = require('express')
 const jwt = require('jsonwebtoken')
+const mongoose = require('mongoose')
+const db = require('../config/db')
 const submissionRoutes = require('../routes/submissionRoutes')
 const Submission = require('../models/Submission')
 const Assignment = require('../models/Assignment')
 const Evaluation = require('../models/Evaluation')
+const ReevaluationRequest = require('../models/ReevaluationRequest')
+const User = require('../models/User')
+const RevokedToken = require('../models/RevokedToken')
 const {
   parseAndNormalizeAlternativeEvidence,
   sha256Hex,
 } = require('../services/alternativeEvidenceService')
+const { computeCrc32 } = require('../services/zipReader')
 const { prepareEvaluationDraft } = require('../services/evaluationPreparer')
 
 const TINY_PNG = Buffer.from(
@@ -26,7 +32,7 @@ function buildStoreZip(entries) {
   for (const entry of entries) {
     const nameBuf = Buffer.from(entry.name, 'utf8')
     const dataBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, 'utf8')
-    const crc = 0 // test helper; zipReader checks header + length
+    const crc = computeCrc32(dataBuf)
 
     const local = Buffer.alloc(30 + nameBuf.length)
     local.writeUInt32LE(0x04034b50, 0)
@@ -310,14 +316,37 @@ test('HTTP integration: >100KB ZIP upload succeeds on alternative-evidence while
     return res.status(500).json({ message: 'Internal server error' })
   })
 
+  const origIsDb = db.isDatabaseConnected
+  const origUserFindById = User.findById
+  const origRevokedExists = RevokedToken.exists
   const origSubFindById = Submission.findById
   const origAsgFindById = Assignment.findById
   const origEvalFindOne = Evaluation.findOne
+  const origEvalUpdateOne = Evaluation.updateOne
+  const origReevalUpdateMany = ReevaluationRequest.updateMany
+  const origReadyState = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState')
+  const origStartSession = mongoose.startSession
 
   const subId = '6b12d5564da4093d7a5003ce'
   const asgId = '6b12cc9777a7e92b23c9cd1b'
   const facId = '6ae240661d9a68ee5196c100'
   let savedAltEvidence = null
+
+  db.isDatabaseConnected = () => true
+  Object.defineProperty(mongoose.connection, 'readyState', { value: 1, configurable: true, writable: true })
+  mongoose.startSession = async () => ({ withTransaction: async (fn) => fn(), endSession: async () => {} })
+  Evaluation.updateOne = async () => ({ modifiedCount: 0 })
+  ReevaluationRequest.updateMany = async () => ({ modifiedCount: 0 })
+  User.findById = (id) => ({
+    select: async () => ({
+      _id: String(id),
+      role: String(id) === facId ? 'facilitator' : 'student',
+      isActive: true,
+      tokenVersion: 0,
+      enrolledCourseIds: ['course-uiux-101'],
+    }),
+  })
+  RevokedToken.exists = async () => false
 
   Submission.findById = async (id) => {
     if (String(id) !== subId) return null
@@ -393,9 +422,16 @@ test('HTTP integration: >100KB ZIP upload succeeds on alternative-evidence while
     assert.equal(otherRes.status, 413)
     assert.match(otherJson.message, /exceeds the maximum allowed request size/i)
   } finally {
+    db.isDatabaseConnected = origIsDb
+    User.findById = origUserFindById
+    RevokedToken.exists = origRevokedExists
     Submission.findById = origSubFindById
     Assignment.findById = origAsgFindById
     Evaluation.findOne = origEvalFindOne
+    Evaluation.updateOne = origEvalUpdateOne
+    ReevaluationRequest.updateMany = origReevalUpdateMany
+    if (origReadyState) Object.defineProperty(mongoose.connection, 'readyState', origReadyState)
+    mongoose.startSession = origStartSession
     server.close()
   }
 })

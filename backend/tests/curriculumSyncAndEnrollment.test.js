@@ -29,6 +29,24 @@ test('Canonical Curriculum, Publishing Lifecycle & Multi-Assignment Synchronizat
   const origRubricFindById = Rubric.findById
   const origRubricFindOne = Rubric.findOne
   const origUserFindById = User.findById
+  const Evaluation = require('../models/Evaluation')
+  const origEvalExists = Evaluation.exists
+  Evaluation.exists = async () => false
+  const RevokedToken = require('../models/RevokedToken')
+  const origRevokedExists = RevokedToken.exists
+  db.isDatabaseConnected = () => true
+  RevokedToken.exists = async () => false
+  User.findById = (id) => ({
+    select: async () => ({
+      _id: String(id),
+      role: String(id) === facilitatorId ? 'facilitator' : 'student',
+      isActive: true,
+      tokenVersion: 0,
+      courseId: 'course-uiux-101',
+      cohort: String(id) === otherCohortStudentId ? 'Cohort 5' : 'Cohort 4',
+      enrolledCourseIds: ['course-uiux-101'],
+    }),
+  })
 
   const app = express()
   app.use(express.json())
@@ -63,6 +81,8 @@ test('Canonical Curriculum, Publishing Lifecycle & Multi-Assignment Synchronizat
     Rubric.findById = origRubricFindById
     Rubric.findOne = origRubricFindOne
     User.findById = origUserFindById
+    RevokedToken.exists = origRevokedExists
+    Evaluation.exists = origEvalExists
     server.close()
   })
 
@@ -80,8 +100,8 @@ test('Canonical Curriculum, Publishing Lifecycle & Multi-Assignment Synchronizat
 
     User.findById = (id) => ({
       select: async () => (id === otherCohortStudentId
-        ? { courseId: 'course-uiux-101', cohort: 'Cohort 5', enrolledCourseIds: ['course-uiux-101'] }
-        : { courseId: 'course-uiux-101', cohort: 'Cohort 4', enrolledCourseIds: ['course-uiux-101'] }),
+        ? { _id: String(id), role: 'student', isActive: true, tokenVersion: 0, courseId: 'course-uiux-101', cohort: 'Cohort 5', enrolledCourseIds: ['course-uiux-101'] }
+        : { _id: String(id), role: String(id) === facilitatorId ? 'facilitator' : 'student', isActive: true, tokenVersion: 0, courseId: 'course-uiux-101', cohort: 'Cohort 4', enrolledCourseIds: ['course-uiux-101'] }),
     })
 
     const curRes = await fetch(`http://localhost:${port}/api/curriculum/units/unit-4`, {
@@ -113,8 +133,8 @@ test('Canonical Curriculum, Publishing Lifecycle & Multi-Assignment Synchronizat
 
     User.findById = (id) => ({
       select: async () => (id === otherCohortStudentId
-        ? { courseId: 'course-uiux-101', cohort: 'Cohort 5', enrolledCourseIds: ['course-uiux-101'] }
-        : { courseId: 'course-uiux-101', cohort: 'Cohort 4', enrolledCourseIds: ['course-uiux-101'] }),
+        ? { _id: String(id), role: 'student', isActive: true, tokenVersion: 0, courseId: 'course-uiux-101', cohort: 'Cohort 5', enrolledCourseIds: ['course-uiux-101'] }
+        : { _id: String(id), role: String(id) === facilitatorId ? 'facilitator' : 'student', isActive: true, tokenVersion: 0, courseId: 'course-uiux-101', cohort: 'Cohort 4', enrolledCourseIds: ['course-uiux-101'] }),
     })
 
     Rubric.findById = async (id) => {

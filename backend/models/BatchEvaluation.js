@@ -109,4 +109,19 @@ const batchEvaluationSchema = new mongoose.Schema(
 
 batchEvaluationSchema.index({ createdBy: 1, assignmentId: 1, createdAt: -1 })
 
+batchEvaluationSchema.pre('validate', function preventDuplicateBatchItems(next) {
+  if (Array.isArray(this.items) && this.items.length > 0) {
+    const seen = new Set()
+    for (const item of this.items) {
+      const key = `${String(item.submissionId)}::${item.reevaluationRequestId ? String(item.reevaluationRequestId) : ''}`
+      if (seen.has(key)) {
+        next(new Error('Duplicate submission or re-evaluation item in batch'))
+        return
+      }
+      seen.add(key)
+    }
+  }
+  next()
+})
+
 module.exports = mongoose.model('BatchEvaluation', batchEvaluationSchema)

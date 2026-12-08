@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { 
@@ -13,16 +13,40 @@ import {
 export const StudentNavbar = () => {
   const { student, logout } = useAuth();
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const profileRef = useRef(null);
+  const profileButtonRef = useRef(null);
   const navigate = useNavigate();
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login?role=student');
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const handleOutside = (e) => {
+      if (profileRef.current && !profileRef.current.contains(e.target)) {
+        setDropdownOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') {
+        setDropdownOpen(false);
+        profileButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc, true);
+    };
+  }, [dropdownOpen]);
+
+  const handleLogout = async () => {
+    const res = await logout();
+    const warn = res && res.serverRevoked === false ? '&logoutWarning=revocation_failed' : '';
+    navigate(`/login?role=student${warn}`);
   };
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-brand-border h-16 shrink-0">
-      <div className="w-full max-w-7xl mx-auto px-4 md:px-8 h-full flex items-center justify-between">
+      <div className="w-full max-w-[1440px] mx-auto px-4 sm:px-5 md:px-6 h-full flex items-center justify-between">
         {/* Brand Identity */}
         <div className="flex items-center gap-4 md:gap-6">
           <Link to="/student/dashboard" className="flex items-center gap-2.5 group">
@@ -64,11 +88,14 @@ export const StudentNavbar = () => {
 
           {/* Profile Dropdown */}
           {student ? (
-            <div className="relative">
+            <div className="relative" ref={profileRef}>
               <button
-                onClick={() => setDropdownOpen(!dropdownOpen)}
-                className="flex items-center gap-2.5 p-1.5 pl-2.5 rounded-full hover:bg-[#F7F7F4] border border-transparent hover:border-brand-border transition-all focus:outline-none"
+                ref={profileButtonRef}
+                type="button"
+                onClick={() => setDropdownOpen((prev) => !prev)}
+                className="flex items-center gap-2.5 p-1.5 pl-2.5 rounded-full hover:bg-[#F7F7F4] border border-transparent hover:border-brand-border transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-blue"
                 aria-expanded={dropdownOpen}
+                aria-haspopup="menu"
               >
                 <div className="text-right hidden sm:block">
                   <p className="text-xs font-bold text-brand-text-primary leading-tight">
@@ -87,12 +114,11 @@ export const StudentNavbar = () => {
               </button>
 
               {dropdownOpen && (
-              <>
-                <div 
-                  className="fixed inset-0 z-40" 
-                  onClick={() => setDropdownOpen(false)} 
-                />
-                <div className="absolute right-0 mt-2 w-56 bg-white rounded-2xl shadow-card border border-brand-border py-2 z-50 animate-in fade-in slide-in-from-top-2 duration-150">
+                <div
+                  role="menu"
+                  aria-label="Student profile menu"
+                  className="fixed inset-x-3 top-16 sm:inset-x-auto sm:absolute sm:right-0 sm:top-auto sm:mt-2 w-auto sm:w-56 bg-white rounded-2xl shadow-card border border-brand-border py-2 z-50 animate-in fade-in slide-in-from-top-2 duration-150"
+                >
                   <div className="px-4 py-2.5 border-b border-brand-border">
                     <p className="text-xs font-semibold text-brand-text-primary">
                       {student.name}
@@ -139,8 +165,7 @@ export const StudentNavbar = () => {
                     </button>
                   </div>
                 </div>
-              </>
-            )}
+              )}
           </div>
         ) : (
           <Link

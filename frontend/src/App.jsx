@@ -1,44 +1,93 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { FacilitatorAuthProvider } from './context/FacilitatorAuthContext';
 
-// Common Auth Pages
+// Common Auth & Shell Layouts
 import CommonLogin from './pages/auth/Login';
 import CommonSignup from './pages/auth/Signup';
-
-// Student Layout & Pages
 import StudentLayout from './components/student/StudentLayout';
-import Dashboard from './pages/student/Dashboard';
-import Courses from './pages/student/Courses';
-import CourseDetails from './pages/student/CourseDetails';
-import UnitDetails from './pages/student/UnitDetails';
-import AssignmentDetails from './pages/student/AssignmentDetails';
-import SubmitAssignment from './pages/student/SubmitAssignment';
-import Submissions from './pages/student/Submissions';
-import SubmissionDetails from './pages/student/SubmissionDetails';
-import EvaluationDetails from './pages/student/EvaluationDetails';
-import ReEvaluation from './pages/student/ReEvaluation';
-import Profile from './pages/student/Profile';
-
-// Facilitator Layout & Pages
 import FacilitatorLayout from './components/facilitator/FacilitatorLayout';
-import FacilitatorDashboard from './pages/facilitator/FacilitatorDashboard';
-import FacilitatorAssignments from './pages/facilitator/FacilitatorAssignments';
-import FacilitatorRubrics from './pages/facilitator/FacilitatorRubrics';
-import FacilitatorSubmissions from './pages/facilitator/FacilitatorSubmissions';
-import FacilitatorEvaluations from './pages/facilitator/FacilitatorEvaluations';
-import FacilitatorReEvaluation from './pages/facilitator/FacilitatorReEvaluation';
-import FacilitatorBatchEvaluation from './pages/facilitator/FacilitatorBatchEvaluation';
-import FacilitatorAnalytics from './pages/facilitator/FacilitatorAnalytics';
-import FacilitatorSettings from './pages/facilitator/FacilitatorSettings';
+
+// Lazy-loaded Student Pages
+const Dashboard = lazy(() => import('./pages/student/Dashboard'));
+const Courses = lazy(() => import('./pages/student/Courses'));
+const CourseDetails = lazy(() => import('./pages/student/CourseDetails'));
+const UnitDetails = lazy(() => import('./pages/student/UnitDetails'));
+const AssignmentDetails = lazy(() => import('./pages/student/AssignmentDetails'));
+const SubmitAssignment = lazy(() => import('./pages/student/SubmitAssignment'));
+const Submissions = lazy(() => import('./pages/student/Submissions'));
+const SubmissionDetails = lazy(() => import('./pages/student/SubmissionDetails'));
+const EvaluationDetails = lazy(() => import('./pages/student/EvaluationDetails'));
+const ReEvaluation = lazy(() => import('./pages/student/ReEvaluation'));
+const Profile = lazy(() => import('./pages/student/Profile'));
+
+// Lazy-loaded Facilitator Pages
+const FacilitatorDashboard = lazy(() => import('./pages/facilitator/FacilitatorDashboard'));
+const FacilitatorAssignments = lazy(() => import('./pages/facilitator/FacilitatorAssignments'));
+const FacilitatorRubrics = lazy(() => import('./pages/facilitator/FacilitatorRubrics'));
+const FacilitatorSubmissions = lazy(() => import('./pages/facilitator/FacilitatorSubmissions'));
+const FacilitatorEvaluations = lazy(() => import('./pages/facilitator/FacilitatorEvaluations'));
+const FacilitatorReEvaluation = lazy(() => import('./pages/facilitator/FacilitatorReEvaluation'));
+const FacilitatorBatchEvaluation = lazy(() => import('./pages/facilitator/FacilitatorBatchEvaluation'));
+const FacilitatorAnalytics = lazy(() => import('./pages/facilitator/FacilitatorAnalytics'));
+const FacilitatorSettings = lazy(() => import('./pages/facilitator/FacilitatorSettings'));
+
+class ChunkErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-brand-bg flex items-center justify-center p-6">
+          <div className="max-w-sm w-full bg-white border border-brand-border rounded-2xl p-6 text-center space-y-3 shadow-sm">
+            <h2 className="text-base font-bold text-brand-text-primary">Failed to load page module</h2>
+            <p className="text-xs text-brand-text-secondary">
+              A network interruption or updated deployment prevented this view from loading.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-brand-yellow text-brand-text-primary text-xs font-bold hover:opacity-90 transition-opacity"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-[40vh] flex items-center justify-center p-6">
+      <div className="flex flex-col items-center gap-2.5">
+        <div className="w-8 h-8 rounded-xl bg-brand-yellow flex items-center justify-center font-black text-brand-text-primary text-base shadow-sm animate-pulse">
+          B
+        </div>
+        <span className="text-xs font-semibold text-brand-text-secondary">Loading view...</span>
+      </div>
+    </div>
+  );
+}
 
 function App() {
   return (
     <AuthProvider>
       <FacilitatorAuthProvider>
         <BrowserRouter>
-          <Routes>
+          <ChunkErrorBoundary>
+            <Suspense fallback={<RouteLoadingFallback />}>
+              <Routes>
             {/* ============================================================ */}
             {/* COMMON AUTHENTICATION (STUDENT & FACILITATOR)                */}
             {/* ============================================================ */}
@@ -100,7 +149,9 @@ function App() {
             {/* Root / Default fallback */}
             <Route path="/" element={<Navigate to="/login" replace />} />
             <Route path="*" element={<Navigate to="/login" replace />} />
-          </Routes>
+              </Routes>
+            </Suspense>
+          </ChunkErrorBoundary>
         </BrowserRouter>
       </FacilitatorAuthProvider>
     </AuthProvider>

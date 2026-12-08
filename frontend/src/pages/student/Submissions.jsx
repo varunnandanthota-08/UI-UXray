@@ -44,7 +44,7 @@ export const Submissions = () => {
   return (
     <div className="space-y-4 md:space-y-5">
       {/* Header */}
-      <div className="bg-white rounded-3xl border border-brand-border p-6 md:p-8 shadow-soft">
+      <div className="bg-white rounded-2xl border border-brand-border p-4 sm:p-5 shadow-soft">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-2xl bg-brand-blue-light text-brand-blue flex items-center justify-center">
             <SendHorizontal className="w-5 h-5" />
@@ -91,7 +91,7 @@ export const Submissions = () => {
             return (
               <div
                 key={sub.id}
-                className={`bg-white rounded-2xl border border-brand-border p-5 md:p-6 shadow-soft flex flex-col md:flex-row md:items-center justify-between gap-4 ${CLICKABLE_CARD_CLASSES}`}
+                className={`bg-white rounded-2xl border border-brand-border p-4 sm:p-5 shadow-soft flex flex-col md:flex-row md:items-center justify-between gap-4 ${CLICKABLE_CARD_CLASSES}`}
                 {...getInteractiveCardProps({
                   onActivate: () => navigate(`/student/submissions/${sub.id}`),
                   label: `Open submission for ${sub.assignmentTitle}`,
@@ -99,9 +99,11 @@ export const Submissions = () => {
               >
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-mono font-bold text-brand-text-secondary">
-                      {sub.id}
-                    </span>
+                    {sub.unitTitle && (
+                      <span className="text-[11px] font-bold text-brand-blue bg-brand-blue-light px-2 py-0.5 rounded-md">
+                        {sub.unitTitle}
+                      </span>
+                    )}
                     <Badge variant={meta.variant} size="sm" dot>
                       {meta.label}
                     </Badge>

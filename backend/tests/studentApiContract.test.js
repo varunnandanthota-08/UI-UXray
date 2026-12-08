@@ -3,6 +3,8 @@ const assert = require('node:assert')
 const express = require('express')
 const jwt = require('jsonwebtoken')
 const db = require('../config/db')
+const User = require('../models/User')
+const RevokedToken = require('../models/RevokedToken')
 const assignmentRoutes = require('../routes/assignmentRoutes')
 const evaluationRoutes = require('../routes/evaluationRoutes')
 const submissionRoutes = require('../routes/submissionRoutes')
@@ -18,6 +20,19 @@ function makeToken(role = 'student', userId = '60b8d295f1d5a80015bc0099') {
 
 test('Student and Backend ID Contract Suite', async (t) => {
   const origIsDatabaseConnected = db.isDatabaseConnected
+  const origUserFindById = User.findById
+  const origRevokedExists = RevokedToken.exists
+
+  User.findById = (id) => ({
+    select: async () => ({
+      _id: String(id),
+      role: 'student',
+      isActive: true,
+      tokenVersion: 0,
+      enrolledCourseIds: ['course-uiux-101'],
+    }),
+  })
+  RevokedToken.exists = async () => false
 
   // Mount an Express app mimicking the backend mounting
   const app = express()
@@ -36,6 +51,8 @@ test('Student and Backend ID Contract Suite', async (t) => {
 
   t.after(() => {
     db.isDatabaseConnected = origIsDatabaseConnected
+    User.findById = origUserFindById
+    RevokedToken.exists = origRevokedExists
     server.close()
   })
 

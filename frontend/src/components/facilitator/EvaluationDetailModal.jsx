@@ -195,7 +195,7 @@ export const EvaluationDetailModal = ({
         )}
 
         {/* Modal Main Content */}
-        <div className="p-6 md:p-8 space-y-6 overflow-y-auto flex-1 text-xs">
+        <div className="p-4 sm:p-5 md:p-6 space-y-4 sm:space-y-5 overflow-y-auto flex-1 text-xs">
           {/* Metadata Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3.5 bg-[#FBFBFA] rounded-2xl border border-brand-border">

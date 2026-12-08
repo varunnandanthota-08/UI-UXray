@@ -328,9 +328,20 @@ export const SubmissionReviewModal = ({
       onClose();
     } catch (err) {
       setShowFinalizeConfirm(false);
+      const isConflict = err?.response?.status === 409;
+      if (isConflict && onSubmissionUpdated && !isDemoSession()) {
+        try {
+          const latestSub = await submissionApi.getSubmission(submission.id);
+          if (latestSub) await onSubmissionUpdated(latestSub, { finalized: latestSub.evaluationStatus === 'EVALUATED' });
+        } catch {
+          // Ignore refresh error; surface original 409 message below
+        }
+      }
       setAlertMessage({
         type: 'warning',
-        text: err.userFriendlyMessage || err.message || 'Failed to finalize evaluation. Your entered marks are preserved — please retry.'
+        text: isConflict
+          ? (err.userFriendlyMessage || err.message || 'This evaluation was already finalized. Refreshed latest state.')
+          : (err.userFriendlyMessage || err.message || 'Failed to finalize evaluation. Your entered marks are preserved — please retry.')
       });
     } finally {
       setIsFinalizing(false);
@@ -808,9 +819,17 @@ export const SubmissionReviewModal = ({
                           <span className="block text-[10px] text-emerald-800 mt-0.5">
                             {activeAltEvidence.provenance?.fileName || 'Plugin package'} • {activeAltEvidence.provenance?.frameCount ?? activeAltEvidence.evidence?.summary?.totalFramesCount ?? 0} frames • {activeAltEvidence.provenance?.screenshotCount ?? activeAltEvidence.evidence?.renderedImagesCount ?? 0} PNGs
                             {activeAltEvidence.provenance?.uploadedAt ? ` • Uploaded ${new Date(activeAltEvidence.provenance.uploadedAt).toLocaleString()}` : ''}
+                            {activeAltEvidence.provenance?.bindingStatus === 'unverified_missing_file_key' ? ' • Unverified file binding (missing fileKey)' : ''}
+                            {activeAltEvidence.provenance?.crossSubmissionReplayDetected ? ' • Cross-submission reuse flagged' : ''}
                           </span>
                         )}
                       </div>
+                    </div>
+                  )}
+
+                  {Boolean(aiEval?.isStale || loadedEval?.isStale || submission?.evaluation?.isStale) && !isEvaluated && (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-semibold text-[11px]">
+                      Stale AI draft — submission evidence changed after this draft was generated. Click &ldquo;Regenerate AI Draft&rdquo; before finalizing.
                     </div>
                   )}
 
@@ -1057,7 +1076,13 @@ export const SubmissionReviewModal = ({
                                 type="number"
                                 min="0"
                                 max={critMarks}
-                                step="1"
+                                step={
+                                  activeRubric?.scoringPrecision === 'half'
+                                    ? '0.5'
+                                    : activeRubric?.scoringPrecision === 'decimal'
+                                      ? '0.01'
+                                      : '1'
+                                }
                                 disabled={isEvaluated}
                                 value={currentScore}
                                 onChange={(e) => handleScoreChange(criterion.id, e.target.value, critMarks)}
@@ -1219,7 +1244,7 @@ export const SubmissionReviewModal = ({
                       size="sm"
                       icon={Send}
                       iconPosition="left"
-                      disabled={isFinalizing || isSavingDraft}
+                      disabled={isFinalizing || isSavingDraft || Boolean(aiEval?.isStale || loadedEval?.isStale || submission?.evaluation?.isStale)}
                       onClick={() => setShowFinalizeConfirm(true)}
                       className="font-bold shadow-sm"
                     >
